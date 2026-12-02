@@ -42,6 +42,12 @@ from ._antlr.DLESyntaxLexer import DLESyntaxLexer
 from ._antlr.DLESyntaxParser import DLESyntaxParser as P
 from . import scanner
 from .errors import DleSemanticError
+from .imports import (
+    declared_datatypes,
+    document_iri,
+    resolve_iri_import,
+    resolve_quoted_import,
+)
 from .scanner import DATA, OBJECT, ANNOTATION
 from .vocab import (
     COMMENT_IRI,
@@ -102,10 +108,13 @@ _CHARACTERISTICS = {
 class Reader:
     """Builds one Owlready2 ontology from one DLe parse tree."""
 
-    def __init__(self, world=None, onto=None, base_iri=None):
+    def __init__(self, world=None, onto=None, base_iri=None, source=None):
         self.world = world or (onto.world if onto is not None else owlready2.default_world)
         self.onto = onto
         self.requested_base_iri = base_iri
+        #: Where this document is, so a relative `@import` has something to
+        #: resolve against. None for a document read from a string.
+        self.document_iri = document_iri(source)
         self.prefixes = dict(IMPLICIT_PREFIXES)
         self.kinds = None
         self.warnings = []
@@ -116,8 +125,17 @@ class Reader:
     # ── entry point ──────────────────────────────────────────────────────────
 
     def read(self, tree, tokens=None):
-        self.kinds = scanner.scan(tree)
+        # Declarations first, and that order is load-bearing: the prefix map
+        # has to exist before an import can be resolved, and what the imports
+        # declare has to be known before the kinds are settled rather than
+        # after. Reading them afterwards is what let a property's range on an
+        # imported datatype make it an object property.
         self._read_declarations(tree)
+        self.kinds = scanner.scan(
+            tree,
+            datatype_iris=declared_datatypes(self.imports, self.warnings.append),
+            expand=self._expand_or_none,
+        )
         self._ensure_ontology()
         comments = _CommentIndex(tokens) if tokens is not None else None
 
@@ -150,7 +168,29 @@ class Reader:
         for decl in tree.versionDecl():
             self.version_iri = self._declared_iri(decl)
         for decl in tree.importDecl():
-            self.imports.append(self._declared_iri(decl))
+            self.imports.append(self._import_iri(decl))
+
+    def _import_iri(self, decl):
+        """Where an ``@import`` points, resolved against this document.
+
+        A relative reference names a file beside the one that declared it,
+        which is the only base that means anything, and is the shape every
+        ontology split across files has. Handed on as written it named nothing.
+        The two spellings resolve differently: the bracketed form is an IRI
+        reference already, while a quoted one is a literal path and is
+        percent-encoded on the way through.
+
+        A prefixed name is neither — it expands through the prefix map to an
+        absolute IRI, and there is nothing left to resolve.
+        """
+        text = decl.STRING()
+        if text is not None:
+            quoted, _lang = _split_tagged(text.getText())
+            return resolve_quoted_import(self.document_iri, quoted[1:-1])
+        ref = decl.iriRef()
+        if ref.IRI() is None:
+            return self.expand(ref.name().getText())
+        return resolve_iri_import(self.document_iri, _strip_angle(ref.IRI().getText()))
 
     def _declared_iri(self, decl):
         """The IRI a document-level declaration names.
@@ -220,6 +260,23 @@ class Reader:
                 self.prefixes[prefix] = namespace
             return namespace + local
         return self.prefixes.get("", DEFAULT_NS) + name
+
+    def _expand_or_none(self, name):
+        """:meth:`expand` for a question, not for a decision.
+
+        The scan asks about names it has not classified yet, including ones
+        under a prefix the document never declares. That is an answer — the
+        name is not an imported datatype — not an error, and it must not bind
+        a well-known prefix as a side effect, which would put a declaration in
+        the output for a prefix the document never used.
+        """
+        if ":" not in name or name.startswith("<"):
+            return self.expand(name)
+        prefix = name.partition(":")[0]
+        if prefix not in self.prefixes and prefix not in WELL_KNOWN_PREFIXES:
+            return None
+        namespace = self.prefixes.get(prefix) or WELL_KNOWN_PREFIXES.get(prefix)
+        return namespace + name.partition(":")[2]
 
     def _namespace(self, ns_iri):
         ns = self._namespaces.get(ns_iri)
