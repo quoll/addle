@@ -14,7 +14,10 @@ propagation of property kinds across sub-property axioms.
 from antlr4.tree.Tree import TerminalNode
 
 from ._antlr.DLESyntaxParser import DLESyntaxParser as P
-from .vocab import is_datatype_name
+from .vocab import RDFS_NS, is_datatype_name
+
+#: The top data range. A name under it is a datatype, by declaration.
+RDFS_LITERAL_IRI = RDFS_NS + "Literal"
 
 OBJECT = "object"
 DATA = "data"
@@ -101,17 +104,21 @@ class EntityKinds:
         # written is not enough to match on.
         self._imported_datatype_iris = frozenset(datatype_iris)
         self._expand = expand
+        # Datatypes this document declares, as written. Filled by the pre-pass
+        # before the scan starts and not touched after, so that what a name
+        # means cannot depend on how far down the file the scan has got.
+        self.declared_datatypes = set()
 
     def names_datatype(self, name):
         """Whether this name denotes a datatype rather than a class.
 
-        Built in, or declared by something the document imports. The second
-        half matters because a filler is what says whether its property takes
-        objects or data, and a name nothing has declared is a class — so a
-        range on an imported datatype used to make its property an object
+        Built in, declared by this document, or declared by something it
+        imports. It matters because a filler is what says whether its property
+        takes objects or data, and a name nothing has declared is a class — so
+        a range on an undeclared datatype made its property an object
         property, and the contradiction surfaced far away from the cause.
         """
-        if is_datatype_name(name):
+        if is_datatype_name(name) or name in self.declared_datatypes:
             return True
         if not self._imported_datatype_iris or self._expand is None:
             return False
@@ -221,6 +228,7 @@ class _Scanner:
     # ── entry ────────────────────────────────────────────────────────────────
 
     def scan(self, tree):
+        self._collect_datatype_declarations(tree)
         for statement in tree.statement():
             child = statement.getChild(0)
             if isinstance(child, P.AnnotationContext):
@@ -229,6 +237,95 @@ class _Scanner:
                 self._axiom(child)
         self.kinds.propagate()
         return self.kinds
+
+    # ── datatype declarations ────────────────────────────────────────────────
+
+    def _collect_datatype_declarations(self, tree):
+        """Record the datatypes this document declares, before anything reads them.
+
+        DL has no way to say what kind of thing a name is, so DLe says it the
+        only way the language allows: ``T ⊑ rdfs:Literal`` puts the name under
+        the top data range, and ``A ≡ xsd:string`` defines one in terms of
+        another. Neither is an axiom worth keeping — both are carriers for
+        something the logic cannot state.
+
+        Run to a fixpoint, because the walk reads the set it is filling:
+        ``A2 ≡ A1`` is only recognised once ``A1`` is known. A single pass in
+        document order answers differently for each ordering of the same
+        statements, and this pre-pass exists to remove an order dependence, so
+        it must not have one of its own.
+        """
+        before = -1
+        while len(self.kinds.declared_datatypes) != before:
+            before = len(self.kinds.declared_datatypes)
+            self._collect_datatype_declarations_once(tree)
+        # `datatypes` is what the reader asks when deciding whether a name was
+        # used as a type at all; a declaration is the strongest way to say so.
+        self.kinds.datatypes |= self.kinds.declared_datatypes
+
+    def _collect_datatype_declarations_once(self, node):
+        if isinstance(node, P.SubClassAxiomContext):
+            left = _single_bare_name(node.classExpr(0))
+            right = _single_bare_name(node.classExpr(1))
+            if left is not None and self._is_rdfs_literal(right):
+                self.kinds.declared_datatypes.add(left)
+        elif isinstance(node, P.EquivAxiomContext):
+            operands = node.classExpr()
+            for i, operand in enumerate(operands):
+                name = _single_bare_name(operand)
+                if name is None or self.kinds.names_datatype(name):
+                    continue
+                if any(self._is_data_expr(other)
+                       for j, other in enumerate(operands) if j != i):
+                    self.kinds.declared_datatypes.add(name)
+        for i in range(node.getChildCount()):
+            child = node.getChild(i)
+            if hasattr(child, "getChildCount"):
+                self._collect_datatype_declarations_once(child)
+
+    def _is_rdfs_literal(self, name):
+        return _is_rdfs_literal_name(name, self.kinds._expand)
+
+    def _is_data_expr(self, ctx):
+        """Whether a class expression is a data range rather than a class.
+
+        Built strictly from data atoms joined by ⊔ and ⊓. A restriction is
+        never one however data-ish its filler: `∃flag.{true}` describes the
+        individuals that have a boolean flag, so it is a class, and reading it
+        as a data range made every name equivalent to one into a datatype.
+        """
+        if isinstance(ctx, P.UnionOfContext):
+            return (self._is_data_expr(ctx.classExpr())
+                    and self._is_data_intersection(ctx.intersectionExpr()))
+        if isinstance(ctx, P.IntersectionWrapContext):
+            return self._is_data_intersection(ctx.intersectionExpr())
+        return False
+
+    def _is_data_intersection(self, ctx):
+        if isinstance(ctx, P.IntersectionOfContext):
+            return (self._is_data_intersection(ctx.intersectionExpr())
+                    and self._is_data_primary(ctx.primary()))
+        if isinstance(ctx, P.PrimaryWrapContext):
+            return self._is_data_primary(ctx.primary())
+        return False
+
+    def _is_data_primary(self, ctx):
+        # Only `atom` can be a data range; every other primary is a
+        # restriction or a complement, and so a class.
+        return isinstance(ctx, P.AtomWrapContext) and self._is_data_atom(ctx.atom())
+
+    def _is_data_atom(self, atom):
+        if isinstance(atom, P.NameAtomContext):
+            return self.kinds.names_datatype(_name_text(atom))
+        if isinstance(atom, P.OneOfAtomContext):
+            return _one_of_is_literals(atom.oneOfList())
+        if isinstance(atom, (P.EmptyAtomContext,          # () is an empty data range
+                             P.DataRangeAtomContext,      # [datatype ⊓ [facet …]]
+                             P.RestrictedDatatypeAtomContext)):  # xsd:integer[≥1]
+            return True
+        if isinstance(atom, P.ParenAtomContext):
+            return self._is_data_expr(atom.classExpr())
+        return False
 
     # ── annotations ──────────────────────────────────────────────────────────
 
@@ -519,6 +616,22 @@ class _Scanner:
 
 
 # ── tree shape helpers ───────────────────────────────────────────────────────
+
+
+def _is_rdfs_literal_name(name, expand=None):
+    """Whether a name, or a class expression, is the top data range.
+
+    Resolved rather than compared as text, because a document may bind
+    ``rdfs:`` to something else, or reach rdfs:Literal through a prefix of its
+    own. Accepts a parse node for the convenience of callers holding one.
+    """
+    if name is not None and not isinstance(name, str):
+        name = _single_bare_name(name)
+    if name is None:
+        return False
+    if name == "rdfs:Literal":
+        return True
+    return expand is not None and expand(name) == RDFS_LITERAL_IRI
 
 
 def _single_bare_name(ctx):

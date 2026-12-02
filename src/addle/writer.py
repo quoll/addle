@@ -438,6 +438,9 @@ class Writer:
             self.onto.annotation_properties(),
             self.onto.object_properties(),
             self.onto.data_properties(),
+            # After the properties that range on them and before the concepts
+            # built from those, which is the order a DLe document reads in.
+            self._declared_datatypes(),
             self.onto.classes(),
             self.onto.individuals(),
         ]
@@ -447,6 +450,40 @@ class Writer:
             entities.sort(key=lambda e: (e.name, e.iri))
             out.extend(entities)
         return out
+
+    def _declared_datatypes(self):
+        """Datatypes this document declares.
+
+        Read from the triples rather than from the ontology: Owlready2 has no
+        accessor for them — `onto.datatypes` exists but is None — and a
+        datatype is exactly a subject typed rdfs:Datatype. Borrowed ones are
+        left out by `_is_external`, as for every other kind of entity.
+        """
+        found = []
+        for subject, _, _ in self.world._get_obj_triples_spo_spo(
+            None, owlready2.base.rdf_type, owlready2.base.rdfs_datatype
+        ):
+            if subject < 0:
+                continue  # a blank node is an anonymous data range, not a name
+            entity = self.world[self.world._unabbreviate(subject)]
+            if isinstance(entity, owlready2.DatatypeClass) and not self._is_external(entity):
+                found.append(entity)
+        return found
+
+    def _datatype_axioms(self, datatype):
+        """``A ≡ xsd:string`` if the document defines it, else ``T ⊑ rdfs:Literal``.
+
+        One or the other is always written. The subsumption carries no
+        information a reader could not infer, but it is the only thing in the
+        language that says the name is a datatype at all, so a document
+        without it comes back with the name read as a class.
+        """
+        name = self.shorten(datatype.iri)
+        equivalents = self._object_values(datatype.iri, OWL_NS + "equivalentClass")
+        if equivalents:
+            return ["%s %s %s" % (name, EQUIV, self.shorten(iri))
+                    for iri in sorted(equivalents)]
+        return ["%s %s %s" % (name, SUBCLASS, self.shorten(RDFS_NS + "Literal"))]
 
     def _is_internal(self, entity):
         """Whether an entity is a ``dle:`` encoding artefact rather than content."""
@@ -551,6 +588,8 @@ class Writer:
         return lines
 
     def _axiom_lines(self, entity):
+        if isinstance(entity, owlready2.DatatypeClass):
+            return self._datatype_axioms(entity)
         if isinstance(entity, owlready2.ThingClass):
             return self._class_axioms(entity)
         if isinstance(entity, owlready2.PropertyClass):
@@ -941,6 +980,13 @@ class Writer:
             return synthetic if synthetic is not None else self.shorten(concept.iri)
 
         if isinstance(concept, owlready2.PropertyClass):
+            return self.shorten(concept.iri)
+
+        # A datatype the document declared. DatatypeClass is a sibling of
+        # ThingClass, not a subclass, so it reaches neither branch above and
+        # used to fall all the way through to "cannot render; emitted as ⊤" —
+        # which silently turned a range on a declared datatype into no range.
+        if isinstance(concept, owlready2.DatatypeClass):
             return self.shorten(concept.iri)
 
         if isinstance(concept, owlready2.Thing):
