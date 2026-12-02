@@ -18,6 +18,7 @@ from owlready2 import (
     AsymmetricProperty,
     ConstrainedDatatype,
     DataProperty,
+    Datatype,
     FunctionalProperty,
     GeneralClassAxiom,
     Inverse,
@@ -330,7 +331,13 @@ class Reader:
             self._entities[name] = existing
             return existing
 
-        if kind == OBJECT:
+        if self.kinds.names_datatype(name):
+            # Not a class and not a property. Owlready2 has a metaclass for it,
+            # and getting this wrong is not a near miss: a ThingClass with
+            # `str` appended to its `is_a` is what the TypeError about object
+            # layouts was.
+            entity = self._new_entity(iri, Datatype)
+        elif kind == OBJECT:
             entity = self._new_entity(iri, ObjectProperty)
         elif kind == DATA:
             entity = self._new_entity(iri, DataProperty)
@@ -851,6 +858,18 @@ class Reader:
             self._add_universal_axiom(self._class_expr(right))
             return
 
+        # `T ⊑ rdfs:Literal` says T is a datatype and nothing more. DL cannot
+        # state a kind, so the language states it with the one subsumption
+        # that is always true of a data range; the entity carries the meaning
+        # and the axiom is spent. Before the entity, because `_class_expr`
+        # would resolve rdfs:Literal to `str`.
+        if left_name and self.kinds.names_datatype(left_name):
+            self.entity_for(left_name)
+            if scanner._is_rdfs_literal_name(right, self.expand):
+                return
+            self._datatype_definition(left_name, right)
+            return
+
         target = self._class_expr(right)
         if left_name and self.kinds.is_class(left_name):
             cls = self.entity_for(left_name)
@@ -913,6 +932,10 @@ class Reader:
             prop.equivalent_to.append(self._class_expr(right))
             return
 
+        if left_name and self.kinds.names_datatype(left_name):
+            self._datatype_definition(left_name, right)
+            return
+
         if left_name and self.kinds.is_class(left_name):
             cls = self.entity_for(left_name)
             cls.equivalent_to.append(self._class_expr(right))
@@ -927,6 +950,27 @@ class Reader:
         forward.is_a.append(self._class_expr(right))
         backward = GeneralClassAxiom(self._class_expr(right), namespace=self.onto)
         backward.is_a.append(self._class_expr(left))
+
+    def _datatype_definition(self, name, right):
+        """``A ≡ xsd:string`` — one datatype defined as another.
+
+        Written as the triple rather than through ``equivalent_to``, which
+        takes entities: Owlready2 reads ``owl:equivalentClass`` on a datatype
+        back as exactly this, but asking its setter to append a Python type
+        raises, because the type has no ``equivalent_to`` of its own.
+        """
+        self.entity_for(name)
+        target = scanner._single_bare_name(right)
+        if target is None:
+            # A facet or an enumeration, which has no IRI to point at. OWL puts
+            # a data range there; Owlready2 has no datatype equivalent to hold
+            # it, so say so rather than drop it without a word.
+            self.warnings.append(
+                "%s is defined as %s, which Owlready2 cannot store on a "
+                "datatype; the definition is not kept" % (name, right.getText()))
+            return
+        self._add_object_triple(self.expand(name), OWL_NS + "equivalentClass",
+                                self.expand(target))
 
     # ── axiom shape recognition ──────────────────────────────────────────────
 
