@@ -169,6 +169,11 @@ class DLESyntaxVisitor(ParseTreeVisitor):
         return self.visitChildren(ctx)
 
 
+    # Visit a parse tree produced by DLESyntaxParser#SubRoleAxiom.
+    def visitSubRoleAxiom(self, ctx:DLESyntaxParser.SubRoleAxiomContext):
+        return self.visitChildren(ctx)
+
+
     # Visit a parse tree produced by DLESyntaxParser#SubPropertyChainAxiom.
     def visitSubPropertyChainAxiom(self, ctx:DLESyntaxParser.SubPropertyChainAxiomContext):
         return self.visitChildren(ctx)
