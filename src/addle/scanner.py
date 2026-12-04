@@ -347,6 +347,18 @@ class _Scanner:
             # These characteristics only exist for object properties.
             self.kinds.note_property(_property_name(ctx.propertyExpr()), OBJECT)
 
+        elif isinstance(ctx, P.SubRoleAxiomContext):
+            # `p ⊑ᵣ q` — the role reading, said rather than inferred. Both ends
+            # are properties by position, which is the point of the operator; of
+            # which kind is left open, so evidence anywhere can still settle it.
+            # Recorded as a sub-property pair for the same reason `p ⊑ q` is:
+            # propagation is what carries a kind from one end to the other.
+            names = [_property_name(e) for e in ctx.propertyExpr()]
+            for name in names:
+                self.kinds.note_property(name)
+            if len(names) == 2 and all(names):
+                self.kinds._subproperty.append((names[0], names[1]))
+
         elif isinstance(ctx, P.FunctionalRoleAxiomContext):
             # Func() applies to both object and data properties — kind unknown.
             # Func(r⁻) is the exception: only an object property has an inverse.
@@ -459,6 +471,18 @@ class _Scanner:
                 self.kinds.note_class(left_name)
             if not self.kinds.is_property(right_name):
                 self.kinds.note_class(right_name)
+            return
+
+        # `p ⊑ q⁻` is a sub-property axiom: only a property has an inverse, so
+        # both ends are properties and the left one is not a class. It was read
+        # as a class expression, which left `p` a ThingClass carrying
+        # `Inverse(q)` as a base — not a thing OWL has — and the document then
+        # did not settle, because writing it back produced a plain `⊑` that was
+        # read differently again.
+        right_inverse = _single_inverse_name(right)
+        if left_name and right_inverse:
+            self.kinds.note_property(left_name, OBJECT)
+            self.kinds.note_property(right_inverse, OBJECT)
             return
 
         # `p⁻` on the right of a subsumption is a property axiom (e.g. symmetry).

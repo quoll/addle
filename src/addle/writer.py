@@ -56,6 +56,8 @@ from .vocab import (
 TOP = "⊤"
 BOTTOM = "⊥"
 SUBCLASS = "⊑"
+#: Role inclusion, said rather than inferred; see _role_inclusion_operator.
+SUBROLE = "⊑ᵣ"
 EQUIV = "≡"
 AND = "⊓"
 OR_OP = "⊔"
@@ -485,6 +487,30 @@ class Writer:
                     for iri in sorted(equivalents)]
         return ["%s %s %s" % (name, SUBCLASS, self.shorten(RDFS_NS + "Literal"))]
 
+    def _role_inclusion_operator(self, super_property):
+        """``⊑`` where the names leave no doubt, ``⊑ᵣ`` where they do not.
+
+        A super-property that is also a class makes the symbolic form
+        two-valued, and a reader has to pick by evidence gathered elsewhere.
+        Owlready2 maps one IRI to one entity, so it cannot hold that pun and
+        this never fires today — it is here so that what addle writes stays the
+        same shape as what the reference writes, and so that the day the pun
+        becomes representable the writer does not have to be found again.
+        """
+        iri = getattr(super_property, "iri", None)
+        if iri is not None and self._names_a_class(iri):
+            return SUBROLE
+        return SUBCLASS
+
+    def _names_a_class(self, iri):
+        subject = self.world._abbreviate(iri)
+        for _, _, obj in self.world._get_obj_triples_spo_spo(
+            subject, owlready2.base.rdf_type, None
+        ):
+            if obj == owlready2.base.owl_class:
+                return True
+        return False
+
     def _is_internal(self, entity):
         """Whether an entity is a ``dle:`` encoding artefact rather than content."""
         return entity.iri.startswith(DLE_NS)
@@ -772,7 +798,8 @@ class Writer:
         for parent in prop.is_a:
             if parent.namespace is owlready2.owl:
                 continue  # characteristics are written in their keyword form
-            lines.append("%s %s %s" % (name, SUBCLASS, self.concept(parent)))
+            lines.append("%s %s %s"
+                         % (name, self._role_inclusion_operator(parent), self.concept(parent)))
 
         data_property = isinstance(prop, owlready2.DataPropertyClass)
         for value in getattr(prop, "domain", []) or []:
