@@ -168,3 +168,59 @@ def split_iri(iri: str) -> tuple[str, str]:
     if cut < 0:
         return "", iri
     return iri[: cut + 1], iri[cut + 1 :]
+
+
+# ── triples whose predicate OWL or RDFS already defines ──────────────────────
+#
+# `(a, b) : rdfs:subPropertyOf` and `rdfs:subPropertyOf(a, b)` both parse, and
+# both used to build an ordinary property assertion: RDFS vocabulary treated as
+# one of the document's own properties, and both names left as individuals. The
+# RDF was never wrong — a real sub-property axiom serialises to the same triple
+# — so recognising the predicate costs nothing and builds the axiom instead.
+#
+# Only predicates whose axiom fits on one line. Anything needing a list or a
+# blank node, such as owl:unionOf, is a triple in a graph rather than a
+# statement in a document, and stays an assertion.
+
+#: What a position in a promoted triple says about the name standing in it.
+TRIPLE_CLASS = "class"
+TRIPLE_PROPERTY = "property"          #: a property, of a kind the document decides
+TRIPLE_OBJECT_PROPERTY = "object"     #: a property OWL only has in the object hierarchy
+TRIPLE_INDIVIDUAL = "individual"
+TRIPLE_OPEN = "open"                  #: says nothing; a data range or a class, by kind
+
+#: predicate IRI → (subject position, object position). Keys are the whole set
+#: that is promoted; the reader dispatches on the same IRIs.
+TRIPLE_PREDICATES = {
+    RDFS_NS + "subClassOf":       (TRIPLE_CLASS, TRIPLE_CLASS),
+    RDFS_NS + "subPropertyOf":    (TRIPLE_PROPERTY, TRIPLE_PROPERTY),
+    RDFS_NS + "domain":           (TRIPLE_PROPERTY, TRIPLE_CLASS),
+    RDFS_NS + "range":            (TRIPLE_PROPERTY, TRIPLE_OPEN),
+    RDF_NS + "type":              (TRIPLE_INDIVIDUAL, TRIPLE_CLASS),
+    OWL_NS + "equivalentClass":   (TRIPLE_CLASS, TRIPLE_CLASS),
+    OWL_NS + "equivalentProperty": (TRIPLE_PROPERTY, TRIPLE_PROPERTY),
+    OWL_NS + "inverseOf":         (TRIPLE_OBJECT_PROPERTY, TRIPLE_OBJECT_PROPERTY),
+    OWL_NS + "disjointWith":      (TRIPLE_CLASS, TRIPLE_CLASS),
+    OWL_NS + "sameAs":            (TRIPLE_INDIVIDUAL, TRIPLE_INDIVIDUAL),
+    OWL_NS + "differentFrom":     (TRIPLE_INDIVIDUAL, TRIPLE_INDIVIDUAL),
+}
+
+#: Where `rdf:type` declares a kind rather than asserting membership.
+TRIPLE_METACLASSES = frozenset({
+    OWL_NS + "Class", OWL_NS + "ObjectProperty", OWL_NS + "DatatypeProperty",
+    OWL_NS + "AnnotationProperty", OWL_NS + "NamedIndividual", RDFS_NS + "Datatype",
+})
+
+
+#: The same predicates as written with the implicit prefixes, for a scan that
+#: has no prefix map to expand with. `rdfs:` and `rdf:` are implicit in every
+#: DLe document, so these spellings cannot mean anything else.
+TRIPLE_PREDICATE_NAMES = {
+    ("rdfs:" if iri.startswith(RDFS_NS) else
+     "rdf:" if iri.startswith(RDF_NS) else "owl:") + iri.rsplit("#", 1)[1]: iri
+    for iri in TRIPLE_PREDICATES
+}
+
+
+#: predicate IRI → the local name the reader dispatches on.
+TRIPLE_PREDICATES_BY_IRI = {iri: iri.rsplit("#", 1)[1] for iri in TRIPLE_PREDICATES}

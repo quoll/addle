@@ -65,6 +65,8 @@ from .vocab import (
     PREDICATE_IRI,
     RDFS_NS,
     STORAGE_IRI,
+    TRIPLE_METACLASSES,
+    TRIPLE_PREDICATES_BY_IRI,
     XSD_NS,
     is_datatype_name,
     split_iri,
@@ -678,7 +680,8 @@ class Reader:
             return
 
         if isinstance(ctx, P.BinaryPredicateAssertionContext):
-            self._assert_property(ctx.name(0), ctx.name(1), ctx.name(2))
+            if not self._promote_triple(ctx.name(0), ctx.name(1), ctx.name(2)):
+                self._assert_property(ctx.name(0), ctx.name(1), ctx.name(2))
             return
 
         if isinstance(ctx, P.BinaryDataPredicateAssertionContext):
@@ -731,7 +734,8 @@ class Reader:
 
         if isinstance(ctx, P.ObjectAssertionAxiomContext):
             self._require_bare_separator(ctx.PNAME_NS())
-            self._assert_property(ctx.name(2), ctx.name(0), ctx.name(1))
+            if not self._promote_triple(ctx.name(2), ctx.name(0), ctx.name(1)):
+                self._assert_property(ctx.name(2), ctx.name(0), ctx.name(1))
             return
 
         if isinstance(ctx, P.DataAssertionAxiomContext):
@@ -1516,6 +1520,74 @@ class Reader:
                 "cannot be represented and is dropped" % first)
             return
         individual.is_a.append(self._class_expr(ctx.classExpr()))
+
+    def _promote_triple(self, predicate_ctx, subject_ctx, object_ctx):
+        """Build the axiom a recognised predicate names, rather than a triple.
+
+        Shared by the two spellings, ``(a, b) : p`` and ``p(a, b)``, which mean
+        the same thing and must not come apart. Returns False for a predicate
+        that is not one of these, leaving it an ordinary assertion.
+        """
+        predicate = TRIPLE_PREDICATES_BY_IRI.get(
+            scanner._triple_predicate_iri(predicate_ctx.getText(), self._expand_or_none))
+        if predicate is None:
+            return False
+        subject, obj = subject_ctx.getText(), object_ctx.getText()
+        getattr(self, "_triple_" + predicate)(subject, obj)
+        return True
+
+    # Each of these is the one line DLe already has for the axiom, reached
+    # through the triple spelling instead. Named for the predicate so the table
+    # in vocab.py and the code here cannot drift apart unnoticed.
+
+    def _triple_subClassOf(self, subject, obj):
+        cls = self.entity_for(subject)
+        parent = self.entity_for(obj)
+        if parent not in cls.is_a:
+            cls.is_a.append(parent)
+        if Thing in cls.is_a and len(cls.is_a) > 1:
+            cls.is_a.remove(Thing)
+
+    _triple_subPropertyOf = _triple_subClassOf
+
+    def _triple_domain(self, subject, obj):
+        self.entity_for(subject).domain.append(self.entity_for(obj))
+
+    def _triple_range(self, subject, obj):
+        prop = self.entity_for(subject)
+        if isinstance(prop, owlready2.DataPropertyClass):
+            prop.range.append(self.datatype_for(obj))
+        else:
+            prop.range.append(self.entity_for(obj))
+
+    def _triple_type(self, subject, obj):
+        if self.expand(obj) in TRIPLE_METACLASSES:
+            # `(X, owl:Class) : rdf:type` says what X is, not that it belongs to
+            # something. Declaring it is what the scan already decided; naming
+            # the entity is enough to create it.
+            self.entity_for(subject)
+            return
+        self._assert_named_class(subject, obj)
+
+    def _triple_equivalentClass(self, subject, obj):
+        self.entity_for(subject).equivalent_to.append(self.entity_for(obj))
+
+    _triple_equivalentProperty = _triple_equivalentClass
+
+    def _triple_inverseOf(self, subject, obj):
+        self.entity_for(subject).inverse_property = self.entity_for(obj)
+
+    def _triple_disjointWith(self, subject, obj):
+        AllDisjoint([self.entity_for(subject), self.entity_for(obj)], ontology=self.onto)
+
+    def _triple_sameAs(self, subject, obj):
+        first = self.individual_for(subject)
+        other = self.individual_for(obj)
+        if other not in first.equivalent_to:
+            first.equivalent_to.append(other)
+
+    def _triple_differentFrom(self, subject, obj):
+        AllDifferent([self.individual_for(subject), self.individual_for(obj)])
 
     def _assert_named_class(self, individual_name, class_name):
         """``C(a)`` where C is named rather than an expression."""
