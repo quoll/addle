@@ -68,6 +68,7 @@ from .vocab import (
     PREDICATE_IRI,
     RDFS_NS,
     ORIGINAL_IRI,
+    PREFIX_IRI,
     STORAGE_IRI,
     TRIPLE_METACLASSES,
     TRIPLE_PREDICATES_BY_IRI,
@@ -167,9 +168,16 @@ class Reader:
         self.version_iri = None
         self.imports = []
 
+        self.declared_prefixes = []
         for decl in tree.prefixDecl():
             prefix = decl.PNAME_NS().getText()[:-1]
-            self.prefixes[prefix] = self._declared_iri(decl)
+            namespace = self._declared_iri(decl)
+            self.prefixes[prefix] = namespace
+            # The implicit six need no recording: they are built into both
+            # implementations and never written. Anything else is the author's
+            # choice of name, which nothing else in the model remembers.
+            if IMPLICIT_PREFIXES.get(prefix) != namespace:
+                self.declared_prefixes.append((prefix, namespace))
         for decl in tree.ontologyDecl():
             self.ontology_iri = self._declared_iri(decl)
         for decl in tree.versionDecl():
@@ -231,6 +239,25 @@ class Reader:
             )
         for iri in self.imports:
             self.onto.imported_ontologies.append(self.world.get_ontology(iri))
+
+        self._persist_declared_prefixes()
+
+    def _persist_declared_prefixes(self):
+        """Keep the document's own ``@prefix`` lines on the ontology.
+
+        Owlready2 stores no prefix map, so without this the author's choice of
+        name is gone the moment parsing ends and the writer has to coin one from
+        the namespace. That loses more than tidiness: a predicate definition is
+        stored as text and keeps the name the document used, so a document whose
+        prefixes were re-coined could no longer be read back at all.
+
+        Declared rather than used, so a prefix whose last use was deleted does
+        not vanish from the document. Someone adding a use back would otherwise
+        meet an error about a line they never removed.
+        """
+        subject = self.onto.base_iri.rstrip("#/")
+        for prefix, namespace in self.declared_prefixes:
+            self._add_data_triple(subject, PREFIX_IRI, "%s: <%s>" % (prefix, namespace))
 
     # ── names and entities ───────────────────────────────────────────────────
 

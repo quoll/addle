@@ -48,6 +48,7 @@ from .vocab import (
     LABEL_IRI,
     ORIGINAL_IRI,
     OWL_NS,
+    PREFIX_IRI,
     PREDICATE_IRI,
     RDFS_NS,
     STORAGE_IRI,
@@ -155,6 +156,12 @@ class Writer:
         # bare <http://…> IRI — which is not a name in the grammar, so the
         # document could not be read back at all.
         prefixes[""] = self._default_namespace()
+        # The document's own `@prefix` lines, before anything is coined. The
+        # author's name for a namespace beats one invented from its last path
+        # segment, and for a namespace that only appears inside stored text —
+        # a predicate definition keeps the name the document used — it is the
+        # only way the declaration gets written at all.
+        prefixes.update(self._persisted_prefixes())
         canonical = {ns: prefix for prefix, ns in WELL_KNOWN_PREFIXES.items()}
         for namespace in self._unprefixed_namespaces(prefixes):
             # A well-known namespace keeps the prefix everyone writes it with,
@@ -520,6 +527,20 @@ class Writer:
                 return True
         return False
 
+    def _persisted_prefixes(self):
+        """The ``@prefix`` lines the document declared, as ``{prefix: namespace}``.
+
+        Stored on the ontology as the text that follows ``@prefix``, so parsing
+        one is splitting at the first space and unwrapping the brackets.
+        """
+        found = {}
+        for value in self._data_values(self.onto.base_iri.rstrip("#/"), PREFIX_IRI):
+            name, _, namespace = str(value).partition(" ")
+            if not name.endswith(":"):
+                continue
+            found[name[:-1]] = namespace.strip().strip("<>")
+        return found
+
     def _original_iri(self, iri):
         """The IRI a split pun was written with, if this is the renamed half.
 
@@ -619,8 +640,12 @@ class Writer:
 
     def _other_annotation_lines(self, entity, name):
         """``@ann`` lines for annotation properties without a DLe keyword."""
+        # Our own vocabulary, which is mechanism rather than content. PREFIX_IRI
+        # cannot reach here — its subject is the ontology, which is not an
+        # entity this walks — and is listed so the set stays a complete
+        # statement of what `dle:` holds rather than of what happens to leak.
         known = {LABEL_IRI, DOC_IRI, STORAGE_IRI, DB_IRI, COMMENT_IRI,
-                 INLINE_COMMENT_IRI, PREDICATE_IRI, ORIGINAL_IRI}
+                 INLINE_COMMENT_IRI, PREDICATE_IRI, ORIGINAL_IRI, PREFIX_IRI}
         lines = []
         # Sorted: Owlready2 yields these in creation order, which for a parsed
         # document is the order names were first mentioned. That differs between

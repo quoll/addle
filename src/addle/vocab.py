@@ -52,6 +52,13 @@ DB_IRI = RDFS_NS + "isDefinedBy"        # @db
 #: Records the IRI a split pun was written with, on the half that had to be
 #: renamed. Authoritative, so the writer never has to guess from the spelling.
 ORIGINAL_IRI = DLE_NS + "originalIRI"
+
+#: A ``@prefix`` the document declared, kept on the ontology because OWL has
+#: nowhere for one — OWLAPI hangs prefixes off the *format* object, not the
+#: ontology, a prefix map being a serialisation concern. The value is exactly
+#: what follows ``@prefix`` in the document, angle brackets and all, so the
+#: convention is "it is the line" rather than a format of its own.
+PREFIX_IRI = DLE_NS + "prefix"
 PREDICATE_IRI = RDF_NS + "value"        # name(args) ≝ body
 COMMENT_IRI = DLE_NS + "comment"        # leading `#` comment lines
 INLINE_COMMENT_IRI = DLE_NS + "inlineComment"  # trailing `#` comment
