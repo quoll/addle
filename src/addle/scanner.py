@@ -105,6 +105,13 @@ class EntityKinds:
         self.predicates = set()    # names defined with ≝
         self.individuals = set()   # names appearing inside { … }
         self.class_names = set()   # names used in class position
+        #: Names a position *proved* to be a class, kept even when the name is
+        #: also a property. `class_names` has the pun removed from it at the end
+        #: of propagation, because almost everything downstream wants one kind
+        #: per name; this is what remembers that there were two.
+        self.class_evidence = set()
+        #: Names used as both a class and a property. Filled by `propagate`.
+        self.punned = set()
         self.datatypes = set()     # names denoting datatypes
         self._subproperty = []     # (sub, super) candidate pairs
         # Datatypes the document's imports declare, as IRIs: the importing
@@ -146,12 +153,19 @@ class EntityKinds:
             self.properties[name] = kind if kind != UNKNOWN else current
 
     def note_class(self, name):
+        """Record a name used in class position, in both sets.
+
+        ``class_names`` has the puns taken out of it at the end of propagation,
+        because almost everything downstream wants one kind per name.
+        ``class_evidence`` keeps them, and is what ``punned`` is computed from.
+        """
         if name is None:
             return
         if self.names_datatype(name):
             self.datatypes.add(name)
         else:
             self.class_names.add(name)
+            self.class_evidence.add(name)
 
     def kind_of_property(self, name):
         return self.properties.get(name, UNKNOWN)
@@ -222,6 +236,10 @@ class EntityKinds:
         for name, kind in self.properties.items():
             if kind == UNKNOWN:
                 self.properties[name] = OBJECT
+
+        # Names the document used both ways. Settled here, after propagation,
+        # because which names are properties is not final until then.
+        self.punned = self.class_evidence & set(self.properties)
 
         # A name classified as a property is not also a class.
         self.class_names -= set(self.properties)
