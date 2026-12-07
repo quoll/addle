@@ -152,12 +152,18 @@ class EntityKinds:
         if current == UNKNOWN or kind == DATA:
             self.properties[name] = kind if kind != UNKNOWN else current
 
-    def note_class(self, name):
-        """Record a name used in class position, in both sets.
+    def note_class(self, name, proves=True):
+        """Record a name used in class position.
 
-        ``class_names`` has the puns taken out of it at the end of propagation,
-        because almost everything downstream wants one kind per name.
-        ``class_evidence`` keeps them, and is what ``punned`` is computed from.
+        ``proves`` says whether the position settles it. Almost every one does
+        — a filler, an assertion's type, a conjunct, the right of a domain
+        idiom. The exception is a bare name on each side of a ``⊑``, which is a
+        sub-property axiom just as readily and is left to propagation.
+
+        The distinction only matters to ``class_evidence``, which is read when
+        deciding where a property hierarchy ends: a name whose only "class
+        position" is an ambiguous subsumption would otherwise look like the
+        boundary and stop the walk at every edge.
         """
         if name is None:
             return
@@ -165,7 +171,8 @@ class EntityKinds:
             self.datatypes.add(name)
         else:
             self.class_names.add(name)
-            self.class_evidence.add(name)
+            if proves:
+                self.class_evidence.add(name)
 
     def kind_of_property(self, name):
         return self.properties.get(name, UNKNOWN)
@@ -199,6 +206,55 @@ class EntityKinds:
 
     # ── propagation ──────────────────────────────────────────────────────────
 
+    def _property_hierarchy(self):
+        """Names that are properties because of where they sit, not what they say.
+
+        A property hierarchy and a class hierarchy are both written ``a ⊑ b``,
+        so an edge alone settles nothing. Membership used to spread along every
+        edge from any property, which in a document whose class hierarchy is
+        written that way — every SNOMED extract — walked up to the root and
+        flooded back down: 16 classes where the reference sees 48.
+
+        A name with no kind of its own belongs to the property hierarchy when
+        everything beneath it does. Reaching a name the document proved to be a
+        class means the subtree is mixed, and a mixed node is where the
+        property hierarchy ends — the least common root of the properties, and
+        the point the reference also stops at. The edge from there to its
+        parent is then a class subsumption, which is what makes that name the
+        pun.
+
+        Not a search for the boundary: each node is judged by what lies under
+        it, and the boundary is where the answer changes.
+
+        Downward is a separate matter and not in doubt. Nothing but a property
+        is subsumed by a property, so everything under one is one, whatever
+        else the document says.
+        """
+        children = {}
+        for sub, sup in self._subproperty:
+            children.setdefault(sup, set()).add(sub)
+        evidence = set(self.properties)
+        # A pun is a property as much as a class, so its class side must not
+        # read as the hierarchy ending. Only a name that is a class and nothing
+        # else marks the boundary.
+        class_only = self.class_evidence - evidence
+
+        # Upward: a name with no kind of its own joins the hierarchy when
+        # everything beneath it is in it.
+        found = set()
+        for name in {n for pair in self._subproperty for n in pair}:
+            if name in evidence:
+                continue
+            below = _reachable(name, children)
+            if below & evidence and not below & class_only:
+                found.add(name)
+
+        # Downward: nothing but a property is subsumed by a property, so this
+        # direction is forced rather than inferred and needs no boundary.
+        for name in list(evidence | found):
+            found |= _reachable(name, children)
+        return found - evidence
+
     def propagate(self):
         """Spread definite property kinds across sub-property axioms.
 
@@ -206,36 +262,38 @@ class EntityKinds:
         about its super-property and vice versa. Anything still unknown at the
         end defaults to an object property, which is OWL's own default.
         """
+        for name in self._property_hierarchy():
+            self.properties.setdefault(name, UNKNOWN)
+
+        # Object or data, among names already settled to be properties. Both
+        # directions, because OWL requires a sub-property and its super to be
+        # the same kind, so either end settles the other.
         changed = True
         while changed:
             changed = False
             for sub, sup in self._subproperty:
-                sub_known = sub in self.properties
-                sup_known = sup in self.properties
-                if not (sub_known or sup_known):
-                    # Two names neither of which is a property: an ordinary
-                    # subclass axiom, so there is nothing to propagate.
+                if sub not in self.properties or sup not in self.properties:
                     continue
-                # A property can only be subsumed by a property, so one known
-                # side makes the other a property too.
-                sub_kind = self.properties.get(sub, UNKNOWN)
-                sup_kind = self.properties.get(sup, UNKNOWN)
+                sub_kind = self.properties[sub]
+                sup_kind = self.properties[sup]
                 if sub_kind != UNKNOWN and sup_kind == UNKNOWN:
                     self.properties[sup] = sub_kind
                     changed = True
                 elif sup_kind != UNKNOWN and sub_kind == UNKNOWN:
                     self.properties[sub] = sup_kind
                     changed = True
-                elif not sub_known:
-                    self.properties[sub] = UNKNOWN
-                    changed = True
-                elif not sup_known:
-                    self.properties[sup] = UNKNOWN
-                    changed = True
 
         for name, kind in self.properties.items():
             if kind == UNKNOWN:
                 self.properties[name] = OBJECT
+
+        # Where the property hierarchy ends, the edge to the parent joins a
+        # property to a class — which is not a sub-property axiom but a
+        # subsumption of the property's class side. That is what makes the
+        # boundary name a pun, and it is how the reference writes this shape.
+        for sub, sup in self._subproperty:
+            if sub in self.properties and sup not in self.properties:
+                self.class_evidence.add(sub)
 
         # Names the document used both ways. Settled here, after propagation,
         # because which names are properties is not final until then.
@@ -532,9 +590,9 @@ class _Scanner:
         if left_name and right_name:
             self.kinds._subproperty.append((left_name, right_name))
             if not self.kinds.is_property(left_name):
-                self.kinds.note_class(left_name)
+                self.kinds.note_class(left_name, proves=False)
             if not self.kinds.is_property(right_name):
-                self.kinds.note_class(right_name)
+                self.kinds.note_class(right_name, proves=False)
             return
 
         # `p ⊑ q⁻` is a sub-property axiom: only a property has an inverse, so
@@ -548,6 +606,18 @@ class _Scanner:
             self.kinds.note_property(left_name, OBJECT)
             self.kinds.note_property(right_inverse, OBJECT)
             return
+
+        # `A ⊓ B ⊑ ⊥` is disjointness, and properties are made disjoint with
+        # the same spelling — the reference reads exactly this shape as
+        # DisjointObjectProperties. So the operands are a class position that
+        # does not prove anything, like a bare name on each side of a `⊑`.
+        if _is_bottom(right):
+            names = [_name_text(atom) for atom in _leaf_atoms(left)
+                     if isinstance(atom, P.NameAtomContext)]
+            if len(names) > 1 and all(names):
+                for name in names:
+                    self.kinds.note_class(name, proves=False)
+                return
 
         # `p⁻` on the right of a subsumption is a property axiom (e.g. symmetry).
         self._class_expr(left)
@@ -595,11 +665,14 @@ class _Scanner:
 
         elif isinstance(ctx, (P.MultiRoleSomeValuesFromContext,
                               P.MultiRoleAllValuesFromContext)):
-            # ∃r₁,r₂.pred — the filler is a predicate, and multi-role
-            # restrictions compare attribute values, so the roles are data
-            # properties unless something else proves otherwise.
+            # ∃r₁,r₂.pred — the filler is a predicate, which says nothing
+            # about the roles. These usually do compare attribute values, but
+            # "usually" recorded as DATA is evidence, and DATA always wins:
+            # `common:workspace`, with a class range two lines above, came out
+            # a data property whose range was a class. The reference treats the
+            # position as no evidence at all, and so does this.
             for expr in ctx.propertyExpr():
-                self.kinds.note_property(_property_name(expr), DATA)
+                self.kinds.note_property(_property_name(expr))
             self.kinds.predicates.add(_predicate_ref_name(ctx.predicateRef()))
 
         elif isinstance(ctx, (P.SomeValuesFromContext, P.AllValuesFromContext,
@@ -737,6 +810,21 @@ def _triple_predicate_iri(name, expand=None):
         if expanded is not None:
             return expanded
     return TRIPLE_PREDICATE_NAMES.get(name)
+
+
+def _is_bottom(ctx):
+    return isinstance(_unwrap_class_expr_atom(ctx), P.BottomAtomContext)
+
+
+def _reachable(start, children):
+    """Everything below ``start`` in the subsumption graph, cycles included."""
+    seen, stack = set(), [start]
+    while stack:
+        for child in children.get(stack.pop(), ()):
+            if child not in seen:
+                seen.add(child)
+                stack.append(child)
+    return seen
 
 
 def _single_bare_name(ctx):

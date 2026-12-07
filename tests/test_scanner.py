@@ -84,7 +84,15 @@ def test_predicates_are_recorded():
 def test_multi_role_restriction_names_a_predicate():
     k = kinds("Rising ≡ ∃now,before.greaterThan\n")
     assert "greaterThan" in k.predicates
-    assert k.properties["now"] == DATA
+    assert "now" in k.properties, "the roles are roles"
+
+
+def test_a_predicate_filler_says_nothing_about_the_roles_kind():
+    """These usually compare attribute values, but "usually" recorded as
+    evidence is evidence — and data evidence always wins. A role with a class
+    range two lines away came out a data property whose range was a class."""
+    k = kinds("⊤ ⊑ ∀now.SomeClass\nRising ≡ ∃now,before.greaterThan\n")
+    assert k.properties["now"] == OBJECT, "the range decides, not the filler"
 
 
 def test_annotation_property_from_ann_form():
