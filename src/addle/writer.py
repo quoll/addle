@@ -46,6 +46,7 @@ from .vocab import (
     WELL_KNOWN_PREFIXES,
     INLINE_COMMENT_IRI,
     LABEL_IRI,
+    ORIGINAL_IRI,
     OWL_NS,
     PREDICATE_IRI,
     RDFS_NS,
@@ -131,6 +132,7 @@ class Writer:
         #: not being written to a known place.
         self.location = document_iri(location)
         self._labels = {}   # dle: synthetic class IRI -> its expression text
+        self._original_iris = {}   # renamed pun half -> the IRI it was written with
         self._inverse_pairs = set()
         self._disjoint_pairs = set()
         self.warnings = []
@@ -253,6 +255,7 @@ class Writer:
 
     def shorten(self, iri):
         """The shortest DLe name for an IRI: bare name, CURIE, or ``<iri>``."""
+        iri = self._original_iri(iri)
         best = None
         for prefix, namespace in self.prefixes.items():
             if iri.startswith(namespace) and (best is None or len(namespace) > len(best[1])):
@@ -344,6 +347,12 @@ class Writer:
         existence = {}
         for index, (entity, block) in enumerate(blocks):
             if isinstance(entity, owlready2.ThingClass) and len(block) == 1:
+                # The class half of a pun is the exception. Here `C ⊑ ⊤` is not
+                # a redundant existence statement but the only thing saying the
+                # name is a class as well as a property — drop it and the pun
+                # does not survive the trip, though the text still looks right.
+                if self._original_iri(entity.iri) != entity.iri:
+                    continue
                 name = self.shorten(entity.iri)
                 if block[0] == "%s %s %s" % (name, SUBCLASS, TOP):
                     existence[index] = name
@@ -511,6 +520,22 @@ class Writer:
                 return True
         return False
 
+    def _original_iri(self, iri):
+        """The IRI a split pun was written with, if this is the renamed half.
+
+        Read from the recovery annotation rather than guessed from the final
+        character, so a name that genuinely ends in ₜ is left alone. Cached
+        because `shorten` is called for every name in the document.
+        """
+        if iri in self._original_iris:
+            return self._original_iris[iri]
+        found = iri
+        for value in self._data_values(iri, ORIGINAL_IRI):
+            found = value
+            break
+        self._original_iris[iri] = found
+        return found
+
     def _is_internal(self, entity):
         """Whether an entity is a ``dle:`` encoding artefact rather than content."""
         return entity.iri.startswith(DLE_NS)
@@ -595,7 +620,7 @@ class Writer:
     def _other_annotation_lines(self, entity, name):
         """``@ann`` lines for annotation properties without a DLe keyword."""
         known = {LABEL_IRI, DOC_IRI, STORAGE_IRI, DB_IRI, COMMENT_IRI,
-                 INLINE_COMMENT_IRI, PREDICATE_IRI}
+                 INLINE_COMMENT_IRI, PREDICATE_IRI, ORIGINAL_IRI}
         lines = []
         # Sorted: Owlready2 yields these in creation order, which for a parsed
         # document is the order names were first mentioned. That differs between

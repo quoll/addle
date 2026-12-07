@@ -50,6 +50,9 @@ from .imports import (
     resolve_quoted_import,
 )
 from .scanner import DATA, OBJECT, ANNOTATION
+
+#: Appended to the class half of a punned IRI; see entity_for.
+CLASS_SUFFIX = "\u209c"
 from .vocab import (
     COMMENT_IRI,
     DB_IRI,
@@ -64,6 +67,7 @@ from .vocab import (
     RDF_NS,
     PREDICATE_IRI,
     RDFS_NS,
+    ORIGINAL_IRI,
     STORAGE_IRI,
     TRIPLE_METACLASSES,
     TRIPLE_PREDICATES_BY_IRI,
@@ -303,17 +307,25 @@ class Reader:
         with self._namespace(ns_iri):
             return types.new_class(local, (base,))
 
-    def entity_for(self, name):
+    def entity_for(self, name, want=None):
         """The Owlready2 entity for a DLe name, created on first use.
 
         The kind comes from pass 1, so a name is created as the same kind of
         entity wherever in the document it first happens to be mentioned.
-        """
-        if name in self._entities:
-            return self._entities[name]
 
-        iri = self.expand(name)
-        kind = self.kinds.properties.get(name)
+        ``want="class"`` asks for the class half of a pun. A punned name is two
+        resources sharing an IRI, and Owlready2 maps one IRI to one entity, so
+        the class half is given its own IRI with ``ₜ`` appended and the
+        property keeps the original. Which half a position wants is not a
+        guess — a class position wants the class — so the caller says.
+        """
+        key = (name, want)
+        if key in self._entities:
+            return self._entities[key]
+
+        punned = want == "class" and name in self.kinds.punned
+        iri = self.expand(name) + (CLASS_SUFFIX if punned else "")
+        kind = None if punned else self.kinds.properties.get(name)
 
         existing = self.world[iri]
         # An IRI that carries triples but no rdf:type comes back from Owlready2
@@ -321,19 +333,26 @@ class Reader:
         # before any axiom did, and it is not the entity we want — fall through
         # and declare the right kind instead.
         if existing is not None and isinstance(existing, type):
-            self._entities[name] = existing
+            self._entities[key] = existing
             return existing
 
-        if existing is not None and not self._names_a_type(name):
+        if existing is not None and not punned and not self._names_a_type(name):
             # A genuine individual, declared by an assertion earlier in the
             # document, and pass 1 does not claim the name for a class or a
             # property. Declaring a class over it would ask Owlready2 to change
             # the entity's metaclass, which it refuses outright — `@label bob`
             # after `bob : Person` was a TypeError about object layouts.
-            self._entities[name] = existing
+            self._entities[key] = existing
             return existing
 
-        if self.kinds.names_datatype(name):
+        if punned:
+            # The class half. Its kind is settled by the position that asked.
+            entity = self._new_entity(iri, Thing)
+            # What it was called. Recorded rather than left to be inferred from
+            # the spelling: a name that genuinely ends in ₜ would otherwise be
+            # truncated on the way out, and the writer has no other way to know.
+            self._add_data_triple(iri, ORIGINAL_IRI, self.expand(name))
+        elif self.kinds.names_datatype(name):
             # Not a class and not a property. Owlready2 has a metaclass for it,
             # and getting this wrong is not a near miss: a ThingClass with
             # `str` appended to its `is_a` is what the TypeError about object
@@ -348,7 +367,7 @@ class Reader:
         else:
             entity = self._new_entity(iri, Thing)
 
-        self._entities[name] = entity
+        self._entities[key] = entity
         return entity
 
     def individual_for(self, name):
@@ -884,6 +903,22 @@ class Reader:
             self._datatype_definition(left_name, right)
             return
 
+        # A punned name on the left: the right side says which half is meant. A
+        # property there is a role inclusion — `⊑ᵣ` states that outright, and a
+        # plain `⊑` still reads as one when the super is unambiguously a role.
+        # Anything else is the class subsumption, which is the half the pun
+        # exists to carry and which used to be reported and dropped.
+        if left_name and left_name in self.kinds.punned and not self._is_role_side(right):
+            cls = self.entity_for(left_name, want="class")
+            target = self._class_expr(right)
+            if target is Thing and cls.is_a == [Thing]:
+                return
+            if target not in cls.is_a:
+                cls.is_a.append(target)
+            if Thing in cls.is_a and len(cls.is_a) > 1:
+                cls.is_a.remove(Thing)
+            return
+
         target = self._class_expr(right)
         if left_name and self.kinds.is_class(left_name):
             cls = self.entity_for(left_name)
@@ -922,6 +957,18 @@ class Reader:
 
         axiom = GeneralClassAxiom(self._class_expr(left), namespace=self.onto)
         axiom.is_a.append(target)
+
+    def _is_role_side(self, right):
+        """Whether the right of a `⊑` names a role rather than a class.
+
+        Only a bare property name or an inverse counts. `⊤` does not, so
+        `P ⊑ ⊤` — the class marker for a punned property — reads as the class
+        subsumption it is.
+        """
+        side = self._property_side(right)
+        if side is None or side[0] is None:
+            return False
+        return self.kinds.is_property(side[0]) and side[0] not in self.kinds.punned
 
     def _role_inclusion(self, sub_expr, super_expr):
         """``p ⊑ᵣ q``, in the one shape Owlready2 has for it.
@@ -1352,7 +1399,7 @@ class Reader:
             return Thing
         if iri == OWL_NS + "Nothing":
             return Nothing
-        return self.entity_for(name)
+        return self.entity_for(name, want="class")
 
     def _annotation_string(self, ctx):
         """An ``annotationString`` as a Python value: ``"x"``, ``"x"@en``, ``"x"^^t``."""

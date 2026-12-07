@@ -48,6 +48,10 @@ LABEL_IRI = RDFS_NS + "label"           # @label
 DOC_IRI = RDFS_NS + "comment"           # @doc
 STORAGE_IRI = RDFS_NS + "seeAlso"       # @storage
 DB_IRI = RDFS_NS + "isDefinedBy"        # @db
+
+#: Records the IRI a split pun was written with, on the half that had to be
+#: renamed. Authoritative, so the writer never has to guess from the spelling.
+ORIGINAL_IRI = DLE_NS + "originalIRI"
 PREDICATE_IRI = RDF_NS + "value"        # name(args) ≝ body
 COMMENT_IRI = DLE_NS + "comment"        # leading `#` comment lines
 INLINE_COMMENT_IRI = DLE_NS + "inlineComment"  # trailing `#` comment
