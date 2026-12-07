@@ -14,7 +14,15 @@ propagation of property kinds across sub-property axioms.
 from antlr4.tree.Tree import TerminalNode
 
 from ._antlr.DLESyntaxParser import DLESyntaxParser as P
-from .vocab import RDFS_NS, is_datatype_name
+from .vocab import (
+    RDFS_NS,
+    TRIPLE_CLASS,
+    TRIPLE_OBJECT_PROPERTY,
+    TRIPLE_PREDICATES,
+    TRIPLE_PREDICATE_NAMES,
+    TRIPLE_PROPERTY,
+    is_datatype_name,
+)
 
 #: The top data range. A name under it is a datatype, by declaration.
 RDFS_LITERAL_IRI = RDFS_NS + "Literal"
@@ -388,7 +396,8 @@ class _Scanner:
             self.kinds.note_class(_name_text(ctx.name(0)))
 
         elif isinstance(ctx, P.BinaryPredicateAssertionContext):
-            self.kinds.note_property(_name_text(ctx.name(0)), OBJECT)
+            if not self._triple(ctx.name(0), ctx.name(1), ctx.name(2)):
+                self.kinds.note_property(_name_text(ctx.name(0)), OBJECT)
 
         elif isinstance(ctx, P.BinaryDataPredicateAssertionContext):
             self.kinds.note_property(_name_text(ctx.name(0)), DATA)
@@ -410,7 +419,8 @@ class _Scanner:
 
         elif isinstance(ctx, P.ObjectAssertionAxiomContext):
             # (a,b) : r — the value is a name, so r relates individuals.
-            self.kinds.note_property(_name_text(ctx.name(2)), OBJECT)
+            if not self._triple(ctx.name(2), ctx.name(0), ctx.name(1)):
+                self.kinds.note_property(_name_text(ctx.name(2)), OBJECT)
 
         elif isinstance(ctx, P.DataAssertionAxiomContext):
             # (a,"x") : d — the value is a literal, so d is a data property.
@@ -457,6 +467,42 @@ class _Scanner:
         elif isinstance(ctx, P.EquivAxiomContext):
             left, right = ctx.classExpr(0), ctx.classExpr(1)
             self._equivalence(left, right)
+
+    def _triple(self, predicate_ctx, subject_ctx, object_ctx):
+        """Classify a triple whose predicate OWL or RDFS already defines.
+
+        Returns False for an ordinary predicate, which stays a property
+        assertion. For a recognised one the predicate is *not* a property of
+        this document — reading ``rdfs:domain`` as one is what declared RDFS
+        vocabulary as user vocabulary — and each end says what its position
+        says.
+
+        Evidence, not decoration: ``(p, C) : rdfs:domain`` is how the reader
+        comes to know that ``p`` is a property at all, and whether it is a data
+        one is left to the rest of the document.
+        """
+        positions = TRIPLE_PREDICATES.get(_triple_predicate_iri(
+            _name_text(predicate_ctx), self.kinds._expand))
+        if positions is None:
+            return False
+        subject, obj = _name_text(subject_ctx), _name_text(object_ctx)
+        self._triple_position(subject, positions[0])
+        self._triple_position(obj, positions[1])
+        if positions[0] == positions[1] == TRIPLE_PROPERTY:
+            # Tied, so a kind known at either end reaches the other: OWL has no
+            # axiom that mixes the object and data hierarchies.
+            self.kinds._subproperty.append((subject, obj))
+        return True
+
+    def _triple_position(self, name, position):
+        if name is None:
+            return
+        if position == TRIPLE_CLASS:
+            self.kinds.note_class(name)
+        elif position == TRIPLE_PROPERTY:
+            self.kinds.note_property(name)
+        elif position == TRIPLE_OBJECT_PROPERTY:
+            self.kinds.note_property(name, OBJECT)
 
     def _subsumption(self, left, right):
         left_name = _single_bare_name(left)
@@ -656,6 +702,23 @@ def _is_rdfs_literal_name(name, expand=None):
     if name == "rdfs:Literal":
         return True
     return expand is not None and expand(name) == RDFS_LITERAL_IRI
+
+
+def _triple_predicate_iri(name, expand=None):
+    """The IRI a predicate name resolves to, by the prefix map or by spelling.
+
+    The spelling fallback is for a scan run without a prefix map: ``rdfs:`` and
+    ``rdf:`` are implicit in every DLe document, so ``rdfs:domain`` cannot mean
+    anything else — and a document that rebinds the prefix is caught by the map,
+    which is asked first.
+    """
+    if name is None:
+        return None
+    if expand is not None:
+        expanded = expand(name)
+        if expanded is not None:
+            return expanded
+    return TRIPLE_PREDICATE_NAMES.get(name)
 
 
 def _single_bare_name(ctx):
