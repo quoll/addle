@@ -1601,7 +1601,11 @@ class Reader:
                 self._assert_named_class(first[:colon], b_prefix + ":" + second)
                 return
         if lone_class is not None:
-            self._assert_named_class(first, second)
+            # `T : rdfs:Datatype` and its kin say what the name *is*, not what it
+            # belongs to. `_triple_type` already draws that line for the
+            # `(T, rdfs:Datatype) : rdf:type` spelling, and this is the same
+            # statement written compactly, so it goes to the same place.
+            self._triple_type(first, second)
             return
         # A complex class expression on the right: the individual belongs to it.
         individual = self.individual_for(first)
@@ -1652,6 +1656,10 @@ class Reader:
             prop.range.append(self.entity_for(obj))
 
     def _triple_type(self, subject, obj):
+        if self.expand(obj) == OWL_NS + "NamedIndividual":
+            # The one metaclass whose kind is not a class or a property.
+            self.individual_for(subject)
+            return
         if self.expand(obj) in TRIPLE_METACLASSES:
             # `(X, owl:Class) : rdf:type` says what X is, not that it belongs to
             # something. Declaring it is what the scan already decided; naming
