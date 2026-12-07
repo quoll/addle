@@ -631,6 +631,16 @@ class Reader:
             self._key_axioms.append((self.entity_for(name), keys))
             return
 
+        if isinstance(ctx, P.SubRoleAxiomContext):
+            # `p ⊑ᵣ q` — the same axiom `p ⊑ q` builds when nothing else claims
+            # the names. The operator exists for when something does: a
+            # super-property that is also a class makes the symbolic form
+            # two-valued. Owlready2 cannot hold that pun at all (see #24), so
+            # here the operator is simply the unambiguous way to say it.
+            exprs = ctx.propertyExpr()
+            self._role_inclusion(exprs[0], exprs[1])
+            return
+
         if isinstance(ctx, P.SubPropertyChainAxiomContext):
             # r ∘ r ⊑ r is transitivity. Nobody writing a chain means the
             # degenerate one, and OWL has a dedicated axiom for what it says.
@@ -908,6 +918,31 @@ class Reader:
 
         axiom = GeneralClassAxiom(self._class_expr(left), namespace=self.onto)
         axiom.is_a.append(target)
+
+    def _role_inclusion(self, sub_expr, super_expr):
+        """``p ⊑ᵣ q``, in the one shape Owlready2 has for it.
+
+        `r ⊑ᵣ r⁻` is symmetry, as it is for `⊑`: spelling the operator
+        differently does not change which axiom OWL has for a property below its
+        own inverse.
+        """
+        sub_name = scanner._property_name(sub_expr)
+        super_name = scanner._property_name(super_expr)
+        if sub_name is None or super_name is None:
+            return
+        if (sub_name == super_name
+                and scanner._is_inverted(sub_expr) != scanner._is_inverted(super_expr)):
+            self._give_characteristic(sub_name, SymmetricProperty)
+            return
+        if sub_name == super_name and not scanner._is_inverted(super_expr):
+            # `r ⊑ᵣ r` says nothing, and Owlready2 refuses a class as its own base.
+            return
+        sub = self.entity_for(sub_name)
+        sup = self.entity_for(super_name)
+        if scanner._is_inverted(super_expr):
+            sup = self._inverse(sup)
+        if sup not in sub.is_a:
+            sub.is_a.append(sup)
 
     def _equivalence_axiom(self, left, right):
         left_name = scanner._single_bare_name(left)
