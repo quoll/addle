@@ -865,7 +865,12 @@ class Reader:
         # inverse: `r ⊑ s⁻` is SubObjectPropertyOf(r, ObjectInverseOf(s)). Only a
         # bare name was handled, so the inverse form fell through to the class
         # path and failed there with a message about annotation properties.
-        if left_name and self.kinds.is_property(left_name):
+        # The super has to be a property too. Where a property hierarchy ends,
+        # its topmost name is subsumed by a class, and reading that as a
+        # sub-property axiom gave a property whose base was a class — and the
+        # writer then spelled it `⊑ᵣ`, a role inclusion into a class.
+        if (left_name and self.kinds.is_property(left_name)
+                and self._super_names_a_property(right)):
             super_side = self._property_side(right)
             if super_side is not None and super_side[0] is not None:
                 sub = self.entity_for(left_name)
@@ -984,6 +989,18 @@ class Reader:
 
         axiom = GeneralClassAxiom(self._class_expr(left), namespace=self.onto)
         axiom.is_a.append(target)
+
+    def _super_names_a_property(self, right):
+        """Whether the right of a `⊑` is a property at all, punned or not.
+
+        Distinct from :meth:`_is_role_side`, which also refuses a punned super
+        because `⊑` is then two-valued and `⊑ᵣ` exists to say which was meant.
+        Here the question is narrower — can this be a sub-property axiom — and
+        a punned name is still a property.
+        """
+        side = self._property_side(right)
+        return (side is not None and side[0] is not None
+                and self.kinds.is_property(side[0]))
 
     def _is_role_side(self, right):
         """Whether the right of a `⊑` names a role rather than a class.
