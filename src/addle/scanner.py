@@ -152,15 +152,12 @@ class EntityKinds:
         if current == UNKNOWN or kind == DATA:
             self.properties[name] = kind if kind != UNKNOWN else current
 
-    def note_class(self, name, evidence=True):
-        """Record a name used in class position.
+    def note_class(self, name):
+        """Record a name used in class position, in both sets.
 
-        ``evidence`` says whether the position *proves* it is a class. Almost
-        every one does — a filler, an assertion's type, the right of a domain
-        idiom, a subsumption under ⊤. The exception is a bare name on each side
-        of a ``⊑``, which is a sub-property axiom just as readily, and is
-        resolved by propagation instead. Counting that as proof would make
-        every property hierarchy look like a pun.
+        ``class_names`` has the puns taken out of it at the end of propagation,
+        because almost everything downstream wants one kind per name.
+        ``class_evidence`` keeps them, and is what ``punned`` is computed from.
         """
         if name is None:
             return
@@ -168,8 +165,7 @@ class EntityKinds:
             self.datatypes.add(name)
         else:
             self.class_names.add(name)
-            if evidence:
-                self.class_evidence.add(name)
+            self.class_evidence.add(name)
 
     def kind_of_property(self, name):
         return self.properties.get(name, UNKNOWN)
@@ -536,9 +532,9 @@ class _Scanner:
         if left_name and right_name:
             self.kinds._subproperty.append((left_name, right_name))
             if not self.kinds.is_property(left_name):
-                self.kinds.note_class(left_name, evidence=False)
+                self.kinds.note_class(left_name)
             if not self.kinds.is_property(right_name):
-                self.kinds.note_class(right_name, evidence=False)
+                self.kinds.note_class(right_name)
             return
 
         # `p ⊑ q⁻` is a sub-property axiom: only a property has an inverse, so

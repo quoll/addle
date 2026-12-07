@@ -86,9 +86,12 @@ def test_a_punned_name_in_a_class_position_is_the_class_half():
 
 
 def test_a_plain_property_hierarchy_is_not_mistaken_for_a_pun():
-    """`p ⊑ q` between two bare names is a sub-property axiom just as readily
-    as a subclass one, so it proves nothing about either being a class.
-    Counting it as proof made every property hierarchy look punned."""
+    """A name is only split when it is used both ways.
+
+    `p ⊑ q` between two bare names reads as a sub-property axiom, and the
+    call site already declines to note a class for a name it knows is a
+    property, so a property hierarchy never acquires a class half.
+    """
     onto, _ = load("∃p.⊤ ⊑ C\nC ⊑ ⊤\np ⊑ q\nq ⊑ owl:topObjectProperty\n")
     assert onto.world[iri("pₜ")] is None
     assert onto.world[iri("qₜ")] is None
