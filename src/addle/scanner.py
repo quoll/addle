@@ -15,6 +15,8 @@ from antlr4.tree.Tree import TerminalNode
 
 from ._antlr.DLESyntaxParser import DLESyntaxParser as P
 from .vocab import (
+    OWL_NS,
+    RDF_NS,
     RDFS_NS,
     TRIPLE_CLASS,
     TRIPLE_OBJECT_PROPERTY,
@@ -26,6 +28,9 @@ from .vocab import (
 
 #: The top data range. A name under it is a datatype, by declaration.
 RDFS_LITERAL_IRI = RDFS_NS + "Literal"
+
+#: The metaclass a datatype declaration asserts membership of.
+RDFS_DATATYPE_IRI = RDFS_NS + "Datatype"
 
 OBJECT = "object"
 DATA = "data"
@@ -353,6 +358,24 @@ class _Scanner:
             right = _single_bare_name(node.classExpr(1))
             if left is not None and self._is_rdfs_literal(right):
                 self.kinds.declared_datatypes.add(left)
+        elif isinstance(node, (P.ObjectAssertionAxiomContext,
+                               P.BinaryPredicateAssertionContext)):
+            # `(T, rdfs:Datatype) : rdf:type` and `rdf:type(T, rdfs:Datatype)`,
+            # the written-out spellings of the line below.
+            names = ([node.name(2), node.name(0), node.name(1)]
+                     if isinstance(node, P.ObjectAssertionAxiomContext)
+                     else [node.name(0), node.name(1), node.name(2)])
+            if (self._resolves_to(_name_text(names[0]), RDF_NS + "type")
+                    and self._resolves_to(_name_text(names[2]), RDFS_DATATYPE_IRI)):
+                self.kinds.declared_datatypes.add(_name_text(names[1]))
+        elif isinstance(node, P.ClassAssertionAxiomContext):
+            # `T : rdfs:Datatype` — the assertion spelling of a declaration, and
+            # the one a reader reaches for when the question is what a name is.
+            # Collected here with the others so a use of T above the line
+            # resolves the same way as one below it.
+            cls = _single_bare_name(node.classExpr())
+            if cls is not None and self._resolves_to(cls, RDFS_DATATYPE_IRI):
+                self.kinds.declared_datatypes.add(node.name().getText())
         elif isinstance(node, P.EquivAxiomContext):
             operands = node.classExpr()
             for i, operand in enumerate(operands):
@@ -369,6 +392,20 @@ class _Scanner:
 
     def _is_rdfs_literal(self, name):
         return _is_rdfs_literal_name(name, self.kinds._expand)
+
+    def _resolves_to(self, name, iri):
+        """Whether a name denotes a given IRI, by the prefix map or by spelling.
+
+        The spelling fallback is for a scan run without a prefix map; `rdfs:`
+        and `owl:` are implicit in every DLe document, so those spellings
+        cannot mean anything else.
+        """
+        expand = self.kinds._expand
+        if expand is not None and expand(name) == iri:
+            return True
+        prefix = ("rdfs:" if iri.startswith(RDFS_NS)
+                  else "rdf:" if iri.startswith(RDF_NS) else "owl:")
+        return name == prefix + iri.rsplit("#", 1)[1]
 
     def _is_data_expr(self, ctx):
         """Whether a class expression is a data range rather than a class.
@@ -514,6 +551,11 @@ class _Scanner:
             # individual and a class at once, and this pass decides kinds for
             # names that must be one thing.
             name = _single_bare_name(ctx.classExpr())
+            # Unless the right-hand side is an OWL metaclass, in which case the
+            # statement says what the *left* name is. The datatype case is read
+            # in the pre-pass, where order cannot matter.
+            if self._note_metaclass_kind(ctx.name().getText(), name):
+                return
             if name is not None:
                 self.kinds.note_class(name)
             self._class_expr(ctx.classExpr())
@@ -557,11 +599,16 @@ class _Scanner:
         comes to know that ``p`` is a property at all, and whether it is a data
         one is left to the rest of the document.
         """
-        positions = TRIPLE_PREDICATES.get(_triple_predicate_iri(
-            _name_text(predicate_ctx), self.kinds._expand))
+        predicate = _triple_predicate_iri(
+            _name_text(predicate_ctx), self.kinds._expand)
+        positions = TRIPLE_PREDICATES.get(predicate)
         if positions is None:
             return False
         subject, obj = _name_text(subject_ctx), _name_text(object_ctx)
+        # `(X, owl:Class) : rdf:type` is the compact `X : owl:Class` written out,
+        # and the two must not come apart.
+        if predicate == RDF_NS + "type" and self._note_metaclass_kind(subject, obj):
+            return True
         self._triple_position(subject, positions[0])
         self._triple_position(obj, positions[1])
         if positions[0] == positions[1] == TRIPLE_PROPERTY:
@@ -569,6 +616,36 @@ class _Scanner:
             # axiom that mixes the object and data hierarchies.
             self.kinds._subproperty.append((subject, obj))
         return True
+
+    #: What an OWL metaclass says about the name asserted to belong to it.
+    _METACLASS_KINDS = {
+        "Class": "class",
+        "ObjectProperty": OBJECT,
+        "DatatypeProperty": DATA,
+        "AnnotationProperty": ANNOTATION,
+        "NamedIndividual": "individual",
+    }
+
+    def _note_metaclass_kind(self, subject, cls):
+        """Record what `X : owl:ObjectProperty` and its kin say about X.
+
+        Returns whether the statement was one of them. The datatype spelling is
+        handled in the pre-pass instead: a datatype decides how the fillers that
+        mention it read, so it has to be known before the walk starts.
+        """
+        if cls is None or subject is None:
+            return False
+        if self._resolves_to(cls, RDFS_DATATYPE_IRI):
+            return True            # already recorded by the pre-pass
+        for local, kind in self._METACLASS_KINDS.items():
+            if not self._resolves_to(cls, OWL_NS + local):
+                continue
+            if kind == "class":
+                self.kinds.note_class(subject)
+            elif kind != "individual":
+                self.kinds.note_property(subject, kind)
+            return True
+        return False
 
     def _triple_position(self, name, position):
         if name is None:
