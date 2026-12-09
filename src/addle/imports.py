@@ -26,6 +26,8 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import quote, unquote, urljoin, urlsplit
 from urllib.request import url2pathname
 
+from .vocab import RDF_NS, RDFS_NS
+
 #: Schemes that can actually be retrieved.
 #:
 #: Deliberately short. A quoted reference carrying any other scheme is far more
@@ -266,13 +268,8 @@ def _datatypes_in(text, iri):
     prefixes = _prefixes_of(tree)
     datatypes = set()
     for statement in tree.statement():
-        axiom = statement.getChild(0)
-        if not isinstance(axiom, P.SubClassAxiomContext):
-            continue
-        if axiom.getChild(2).getText() != "rdfs:Literal":
-            continue
-        name = axiom.getChild(0).getText()
-        expanded = _expand_with(prefixes, name)
+        name = _datatype_declared_by(statement.getChild(0), prefixes, P)
+        expanded = None if name is None else _expand_with(prefixes, name)
         if expanded is not None:
             datatypes.add(expanded)
 
@@ -282,6 +279,50 @@ def _datatypes_in(text, iri):
         if target is not None:
             imports.append(target)
     return imports, datatypes
+
+
+def _datatype_declared_by(axiom, prefixes, P):
+    """The name ``axiom`` declares to be a datatype, or ``None``.
+
+    Every spelling the scanner knows, because a document is free to use any of
+    them and an import that recognised only one read the name as a class —
+    leaving the property ranging on it an object property, two files from the
+    cause (#50).
+
+    Names are matched as written, which is what ``scanner._resolves_to`` does:
+    ``rdfs:`` and ``rdf:`` are implicit in every document, so the spelling is
+    the whole of the test. Resolving through the prefix map instead would make
+    this scan disagree with the scanner about a document that rebinds one of
+    them — the two reading the same file differently is the fault being fixed,
+    not a place to introduce another.
+    """
+    def resolves_to(name, iri):
+        prefix = "rdfs:" if iri.startswith(RDFS_NS) else "rdf:"
+        return name == prefix + iri.rsplit("#", 1)[1]
+
+    if isinstance(axiom, P.SubClassAxiomContext):
+        # `T ⊑ rdfs:Literal` — the kind marker, and what the writer emits.
+        if resolves_to(axiom.getChild(2).getText(), RDFS_NS + "Literal"):
+            return axiom.getChild(0).getText()
+        return None
+    if isinstance(axiom, P.ClassAssertionAxiomContext):
+        # `T : rdfs:Datatype` — says what T is, not what it belongs to.
+        if resolves_to(axiom.classExpr().getText(), RDFS_NS + "Datatype"):
+            return axiom.name().getText()
+        return None
+    # The two written-out spellings of the line above, which triple promotion
+    # reads: `(T, rdfs:Datatype) : rdf:type` and `rdf:type(T, rdfs:Datatype)`.
+    if isinstance(axiom, P.ObjectAssertionAxiomContext):
+        order = (2, 0, 1)
+    elif isinstance(axiom, P.BinaryPredicateAssertionContext):
+        order = (0, 1, 2)
+    else:
+        return None
+    predicate, subject, obj = (axiom.name(i).getText() for i in order)
+    if resolves_to(predicate, RDF_NS + "type") \
+            and resolves_to(obj, RDFS_NS + "Datatype"):
+        return subject
+    return None
 
 
 def _prefixes_of(tree):
