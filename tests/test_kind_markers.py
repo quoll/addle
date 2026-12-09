@@ -118,3 +118,81 @@ def test_an_ordinary_subsumption_is_untouched(parse):
     onto = parse(H + "Dog ⊑ Animal\n")
     assert sorted(c.name for c in onto.classes()) == ["Animal", "Dog"]
     assert "Animal" in [c.name for c in onto.world["http://e.org/#Dog"].is_a]
+
+
+# ── Writing them back ───────────────────────────────────────────────────────
+#
+# Reading the marker is half of it. A kind read correctly here was lost the
+# moment the document was written, because nothing put the marker back: `q ⊑
+# owl:topDataProperty` with `p ⊑ q` came out as `p ⊑ q` alone, which reads as
+# two classes (#53).
+
+
+def round_trip(text):
+    """``(kinds as read, kinds after a write and re-read, what was written)``."""
+    first = addle.loads(text, world=World(filename=":memory:"), warnings=[])
+    written = addle.dumps(first, include_header=False)
+    second = addle.loads(written, world=World(filename=":memory:"), warnings=[])
+    kinds = lambda o: {p.name: type(p).__name__ for p in o.properties()}  # noqa: E731
+    return kinds(first), kinds(second), written
+
+
+def statements(written):
+    return [line for line in written.splitlines()
+            if line.strip() and not line.startswith(("#", "@prefix"))]
+
+
+@pytest.mark.parametrize("marker,_kind,_cls", MARKERS)
+def test_the_kind_survives_being_written(marker, _kind, _cls):
+    before, after, written = round_trip(H + "q ⊑ %s\np ⊑ q\n" % marker)
+    assert before == after, written
+
+
+@pytest.mark.parametrize("marker,_kind,_cls", MARKERS)
+def test_the_marker_is_written_on_the_super(marker, _kind, _cls):
+    """The kind travels down a sub-property chain, so the statement belongs at
+    the top of it — one line, not one per member, which is where the reference
+    puts it too."""
+    _before, _after, written = round_trip(H + "q ⊑ %s\np ⊑ q\n" % marker)
+    assert "q ⊑ %s" % marker in statements(written), written
+    assert "p ⊑ %s" % marker not in statements(written), written
+
+
+@pytest.mark.parametrize("marker,_kind,_cls", MARKERS)
+def test_a_declaration_only_property_is_written_at_all(marker, _kind, _cls):
+    """It appears in no axiom, so the marker is the whole of its block — and
+    without it the name vanished from the document entirely."""
+    _before, after, written = round_trip(H + "q ⊑ᵣ %s\n" % marker)
+    assert statements(written) == ["q ⊑ %s" % marker], written
+    assert after, "the property must still be there after a round trip"
+
+
+def test_nothing_is_written_where_the_kind_is_evident(parse):
+    """A range says what the property is, so the statement would say it twice.
+    Every corpus document is this case, and none of them gains a line."""
+    _before, _after, written = round_trip(
+        H + "⊤ ⊑ ∀age.xsd:integer\n⊤ ⊑ ∀owns.Widget\n")
+    assert not [line for line in statements(written) if "owl:top" in line], written
+
+
+def test_the_punned_document_survives_being_written():
+    before, after, written = round_trip(
+        H + "Pun ⊑ owl:topObjectProperty\nPun ⊑ ⊤\nSub ⊑ Pun\n")
+    assert before == after, written
+    assert "Pun ⊑ owl:topObjectProperty" in statements(written), written
+    assert "Pun ⊑ ⊤" in statements(written), "the class half too: " + written
+
+
+@pytest.mark.parametrize("document", [
+    "q ⊑ owl:topDataProperty\np ⊑ q\n",
+    "q ⊑ᵣ owl:topObjectProperty\n",
+    "Pun ⊑ owl:topObjectProperty\nPun ⊑ ⊤\nSub ⊑ Pun\n",
+    "⊤ ⊑ ∀age.xsd:integer\n",
+])
+def test_writing_settles(document):
+    """The marker must not accumulate, or be added and dropped in turn."""
+    first = addle.loads(H + document, world=World(filename=":memory:"), warnings=[])
+    one = addle.dumps(first, include_header=False)
+    two = addle.dumps(addle.loads(one, world=World(filename=":memory:"), warnings=[]),
+                      include_header=False)
+    assert one == two, "%r then %r" % (one, two)
