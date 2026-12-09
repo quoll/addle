@@ -199,3 +199,97 @@ def test_a_document_read_from_text_has_nowhere_to_resolve_an_import(tmp_path):
     addle.loads(DOC_HEAD + "@import <vocab.dle>\n" + FIELD + "A ⊑ ⊤\n",
                 world=World(), warnings=warnings)
     assert warnings and "kinds inferred" in warnings[0]
+
+
+#: Every spelling that declares a datatype. The import scan read only the
+#: first, so a document using any of the others had its datatype read as a
+#: class and the property ranging on it turned into an object property — two
+#: files from the line that caused it (#50).
+DATATYPE_SPELLINGS = [
+    "gl:date-interval ⊑ rdfs:Literal\n",
+    "gl:date-interval : rdfs:Datatype\n",
+    "(gl:date-interval, rdfs:Datatype) : rdf:type\n",
+    "rdf:type(gl:date-interval, rdfs:Datatype)\n",
+]
+
+VOCAB_HEAD = ("@ontology <http://example.org/v>\n"
+              "@prefix gl: <http://example.org/types/>\n"
+              "@prefix : <http://example.org/v#>\n")
+
+
+@pytest.mark.parametrize("declaration", DATATYPE_SPELLINGS)
+def test_every_spelling_of_the_declaration_crosses_an_import(tmp_path, declaration):
+    write(tmp_path, "vocab.dle", VOCAB_HEAD + declaration)
+    doc = write(tmp_path, "doc.dle", DOC_HEAD + "@import <vocab.dle>\n" + FIELD + LIVE)
+
+    onto = addle.load(doc, world=World())
+    assert kind_of(onto, "http://example.org/f#live") == "data", declaration
+
+
+@pytest.mark.parametrize("declaration", DATATYPE_SPELLINGS)
+def test_the_scan_reports_the_datatype_for_every_spelling(tmp_path, declaration):
+    """What the reader asks for, checked directly: the kind above is reached
+    through several steps and could come out right for another reason."""
+    path = write(tmp_path, "vocab.dle", VOCAB_HEAD + declaration)
+    found = addle.imports.declared_datatypes([path.as_uri()])
+    assert found == {"http://example.org/types/date-interval"}, declaration
+
+
+@pytest.mark.parametrize("declaration", DATATYPE_SPELLINGS)
+def test_it_is_found_through_a_chain_of_imports(tmp_path, declaration):
+    """Imports are followed transitively, so a spelling the scan does not know
+    is lost at whichever depth it sits."""
+    write(tmp_path, "inner.dle", VOCAB_HEAD + declaration)
+    write(tmp_path, "vocab.dle", VOCAB_HEAD + "@import <inner.dle>\n")
+    doc = write(tmp_path, "doc.dle", DOC_HEAD + "@import <vocab.dle>\n" + FIELD + LIVE)
+
+    assert kind_of(addle.load(doc, world=World()),
+                   "http://example.org/f#live") == "data", declaration
+
+
+def test_a_property_with_no_kind_marker_still_follows_the_imported_datatype(tmp_path):
+    """The sharper case. `live ⊑ mm:Field` holds the kind up in the documents
+    above; with nothing but the range to go on, a missed datatype does not
+    weaken the answer, it inverts it."""
+    write(tmp_path, "vocab.dle", VOCAB_HEAD + "gl:date-interval : rdfs:Datatype\n")
+    doc = write(tmp_path, "doc.dle", DOC_HEAD + "@import <vocab.dle>\n"
+                + "⊤ ⊑ ∀live.gl:date-interval\n")
+
+    onto = addle.load(doc, world=World())
+    assert kind_of(onto, "http://example.org/f#live") == "data"
+
+
+def test_the_import_scan_and_the_scanner_agree_on_a_rebound_prefix(tmp_path):
+    """``rdfs:`` is implicit, and both scans match the spelling rather than the
+    namespace it resolves to. Whatever that rule is, the two have to share it:
+    one of them reading a file differently from the other is #50 itself."""
+    text = ("@prefix rdfs: <http://not-rdfs.example/>\n"
+            "@prefix gl: <http://example.org/types/>\n"
+            "gl:date-interval ⊑ rdfs:Literal\n")
+    path = write(tmp_path, "vocab.dle", text)
+    by_import = addle.imports.declared_datatypes([path.as_uri()])
+
+    onto = addle.loads(text, world=World(), warnings=[])
+    by_scanner = type(onto.world["http://example.org/types/date-interval"])
+
+    assert bool(by_import) == (by_scanner is owlready2.DatatypeClass), \
+        "the import scan said %r, the scanner said %s" % (by_import, by_scanner.__name__)
+
+
+@pytest.mark.parametrize("statement", [
+    "gl:thing : gl:SomeClass\n",
+    "(gl:thing, gl:SomeClass) : rdf:type\n",
+    "rdf:type(gl:thing, gl:SomeClass)\n",
+    "(gl:thing, gl:other) : gl:someRole\n",
+    # rdfs:Datatype in the object position says nothing under another
+    # predicate: `rdfs:range` here would be a range axiom, not a declaration.
+    "(gl:thing, rdfs:Datatype) : gl:someRole\n",
+    "gl:someRole(gl:thing, rdfs:Datatype)\n",
+    "(gl:thing, rdfs:Datatype) : rdfs:range\n",
+])
+def test_an_ordinary_assertion_in_an_import_declares_no_datatype(tmp_path, statement):
+    """Membership of something that is not ``rdfs:Datatype`` is an assertion,
+    not a declaration. Checking only the predicate and not the object made
+    every ``rdf:type`` triple declare its subject a datatype."""
+    path = write(tmp_path, "vocab.dle", VOCAB_HEAD + statement)
+    assert addle.imports.declared_datatypes([path.as_uri()]) == set(), statement
