@@ -68,6 +68,8 @@ from .vocab import (
     PREDICATE_IRI,
     RDFS_NS,
     ORIGINAL_IRI,
+    TOP_DATA_PROPERTY_IRI,
+    TOP_OBJECT_PROPERTY_IRI,
     PREFIX_IRI,
     STORAGE_IRI,
     TRIPLE_METACLASSES,
@@ -853,6 +855,17 @@ class Reader:
     def _subclass_axiom(self, left, right):
         left_name = scanner._single_bare_name(left)
 
+        # `p ⊑ owl:topDataProperty` is the kind marker. Pass one has already
+        # read it; there is no axiom to build and nothing to warn about, and
+        # naming the top property here would materialise OWL's own vocabulary
+        # as a class of this document. The reference removes the equivalent
+        # axiom after parsing — see removeImplicitKindAxioms — and arrives in
+        # the same place: the declaration, and nothing else.
+        if self._is_top_property_marker(right):
+            if left_name is not None:
+                self.entity_for(left_name)
+            return
+
         # r ⊑ r⁻ and r⁻ ⊑ r are symmetry. One property, related to its own
         # inverse: nobody writes a sub-property axiom between a property and
         # itself, and OWL has a dedicated axiom for what it means.
@@ -990,6 +1003,21 @@ class Reader:
         axiom = GeneralClassAxiom(self._class_expr(left), namespace=self.onto)
         axiom.is_a.append(target)
 
+    def _top_property_kind(self, name):
+        """``OBJECT``/``DATA`` if the name is a kind marker, else ``None``."""
+        if name is None:
+            return None
+        iri = self.expand(name)
+        if iri == TOP_OBJECT_PROPERTY_IRI:
+            return OBJECT
+        if iri == TOP_DATA_PROPERTY_IRI:
+            return DATA
+        return None
+
+    def _is_top_property_marker(self, right):
+        """Whether the right of a ``⊑`` is one of the two kind markers."""
+        return self._top_property_kind(scanner._single_bare_name(right)) is not None
+
     def _super_names_a_property(self, right):
         """Whether the right of a `⊑` is a property at all, punned or not.
 
@@ -1024,6 +1052,12 @@ class Reader:
         sub_name = scanner._property_name(sub_expr)
         super_name = scanner._property_name(super_expr)
         if sub_name is None or super_name is None:
+            return
+        # The kind marker again, in the spelling a name that is also a class
+        # has to use. Same statement, so it builds no axiom here either — only
+        # the declaration the statement amounts to.
+        if self._top_property_kind(super_name) is not None:
+            self.entity_for(sub_name)
             return
         if (sub_name == super_name
                 and scanner._is_inverted(sub_expr) != scanner._is_inverted(super_expr)):

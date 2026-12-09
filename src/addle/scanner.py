@@ -18,6 +18,8 @@ from .vocab import (
     OWL_NS,
     RDF_NS,
     RDFS_NS,
+    TOP_DATA_PROPERTY_IRI,
+    TOP_OBJECT_PROPERTY_IRI,
     TRIPLE_CLASS,
     TRIPLE_OBJECT_PROPERTY,
     TRIPLE_PREDICATES,
@@ -117,6 +119,11 @@ class EntityKinds:
         self.class_evidence = set()
         #: Names used as both a class and a property. Filled by `propagate`.
         self.punned = set()
+        #: Names whose kind the document states outright, with
+        #: `⊑ owl:topObjectProperty` or `⊑ owl:topDataProperty`. Firmer than
+        #: any inferred position, and the writer has to put the marker back or
+        #: the kind is lost on the next read.
+        self.stated_kinds = set()
         self.datatypes = set()     # names denoting datatypes
         self._subproperty = []     # (sub, super) candidate pairs
         # Datatypes the document's imports declare, as IRIs: the importing
@@ -156,6 +163,19 @@ class EntityKinds:
         # Java implementation's `nameToPropertyOrClass`.
         if current == UNKNOWN or kind == DATA:
             self.properties[name] = kind if kind != UNKNOWN else current
+
+    def note_stated_property(self, name, kind):
+        """Record a kind the document states outright, which outranks inference.
+
+        ``note_property`` lets DATA win a collision, which is right for two
+        inferred positions but not here: the marker is the document saying so,
+        and the reference treats it as firmer than any position and firmer than
+        anything propagation reaches.
+        """
+        if name is None:
+            return
+        self.properties[name] = kind
+        self.stated_kinds.add(name)
 
     def note_class(self, name, proves=True):
         """Record a name used in class position.
@@ -475,6 +495,13 @@ class _Scanner:
             # Recorded as a sub-property pair for the same reason `p ⊑ q` is:
             # propagation is what carries a kind from one end to the other.
             names = [_property_name(e) for e in ctx.propertyExpr()]
+            # `p ⊑ᵣ owl:topDataProperty` is the same kind marker, in the
+            # spelling a name that is also a class has to use — `⊑` would read
+            # as a class subsumption there. Same statement, same handling.
+            marker = self._top_property_kind(names[1]) if len(names) == 2 else None
+            if marker is not None and names[0]:
+                self.kinds.note_stated_property(names[0], marker)
+                return
             for name in names:
                 self.kinds.note_property(name)
             if len(names) == 2 and all(names):
@@ -657,9 +684,37 @@ class _Scanner:
         elif position == TRIPLE_OBJECT_PROPERTY:
             self.kinds.note_property(name, OBJECT)
 
+    def _top_property_kind(self, name):
+        """``OBJECT``/``DATA`` if ``name`` is one of the two kind markers, else None.
+
+        DL has no way to state what kind of thing a name is, so DLe states it
+        with the one subsumption always true of a property. The reference
+        writes these for every name whose kind a reader could not otherwise
+        infer — puns, and names breaking the case convention — which is
+        precisely where the marker is the only evidence there is, and where
+        ignoring it left the name a class (#38).
+        """
+        if name is None:
+            return None
+        if self._resolves_to(name, TOP_OBJECT_PROPERTY_IRI):
+            return OBJECT
+        if self._resolves_to(name, TOP_DATA_PROPERTY_IRI):
+            return DATA
+        return None
+
     def _subsumption(self, left, right):
         left_name = _single_bare_name(left)
         right_name = _single_bare_name(right)
+
+        # `p ⊑ owl:topDataProperty` states p's kind. It is not a sub-property
+        # axiom and the top property is not a name of this document, so neither
+        # the pair nor the class note below applies — recording them made the
+        # marker a plain subsumption between two classes and the one line
+        # saying what p is said nothing at all.
+        marker = self._top_property_kind(right_name)
+        if left_name and marker is not None:
+            self.kinds.note_stated_property(left_name, marker)
+            return
 
         # `a ⊑ b` with two bare names is a sub-property axiom when either side is
         # already known to be a property; recorded either way and resolved during

@@ -10,6 +10,16 @@ DLE_NS = "http://quoll.github.io/DLe/vocab#"
 OWL_NS = "http://www.w3.org/2002/07/owl#"
 RDF_NS = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 RDFS_NS = "http://www.w3.org/2000/01/rdf-schema#"
+
+#: The two subsumptions DL has for saying what kind of thing a name is.
+#:
+#: DL cannot state a kind, so DLe states it with the one subsumption that is
+#: always true of a property, and the reference implementation writes these
+#: into every document it produces — for exactly the names whose kind a reader
+#: could not otherwise infer: puns, and names that break the case convention.
+#: Those are the cases where the marker is the only evidence there is.
+TOP_OBJECT_PROPERTY_IRI = OWL_NS + "topObjectProperty"
+TOP_DATA_PROPERTY_IRI = OWL_NS + "topDataProperty"
 XSD_NS = "http://www.w3.org/2001/XMLSchema#"
 
 #: Prefixes a document may use without declaring them, bound on first use.
