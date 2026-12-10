@@ -33,6 +33,7 @@ from owlready2.base import EXACTLY, HAS_SELF, MAX, MIN, ONLY, SOME, VALUE
 from owlready2.class_construct import LogicalClassConstruct
 
 from .imports import document_iri, relative_import_ref
+from .scanner import DATA, OBJECT
 from .vocab import (
     RDF_NS,
     split_iri,
@@ -324,6 +325,7 @@ class Writer:
         trailing += list(self._different_individual_lines())
         trailing += list(self._universal_axioms())
         trailing += list(self._orphan_axioms())
+        self._add_kind_markers(blocks, trailing)
         for _entity, block in self._without_redundant_existence(blocks, trailing):
             if block:
                 body.extend(block)
@@ -335,6 +337,117 @@ class Writer:
 
         text = "\n".join(lines)
         return text.rstrip("\n") + "\n"
+
+    #: What to write to state each kind. DL cannot say it, so DLe says it with
+    #: the one subsumption always true of a property.
+    _KIND_MARKERS = {
+        OBJECT: "owl:topObjectProperty",
+        DATA: "owl:topDataProperty",
+    }
+
+    def _add_kind_markers(self, blocks, trailing):
+        """Append `p ⊑ owl:topDataProperty` wherever the document would be read
+        back with the wrong kind, or with none.
+
+        A kind is usually evident from use — a range, a filler, a restriction —
+        and nothing needs saying. Where it is not, the document has to say it,
+        or a property read correctly here comes back a class (#53): `q ⊑
+        owl:topDataProperty` with `p ⊑ q` beneath it was written as `p ⊑ q`
+        alone, and that reads as two classes.
+
+        Decided by scanning what has just been rendered rather than by
+        reimplementing the reader's rules, which is the only way to be sure the
+        answer agrees with them: the question is exactly "does this document
+        read back right", so it is asked of the document. The same approach as
+        `_without_redundant_existence`, which also reasons over rendered text.
+
+        Marked at the top of each sub-property chain, because the kind travels
+        down one — a statement on every member would say the same thing many
+        times, which is one line per member more than the reference writes.
+
+        The second scan is a backstop, and an unexercised one: no document
+        tried has needed it — six written for the purpose and all fifteen in
+        the corpus — because marking the tops has always been enough. It stays
+        because "marking the tops is enough" is a claim about the reader's
+        propagation that this code would otherwise be quietly relying on,
+        where the scan settles it. Deleting the first round instead leaves the
+        document correct and over-marked, which is how its two roles divide.
+        """
+        candidates = {}
+        for entity, block in blocks:
+            kind = (OBJECT if isinstance(entity, owlready2.ObjectPropertyClass)
+                    else DATA if isinstance(entity, owlready2.DataPropertyClass)
+                    else None)
+            if kind is not None:
+                candidates[self.shorten(self._original_iri(entity.iri))] = (kind, block)
+        if not candidates:
+            return
+
+        read = self._kinds_of_rendered(blocks, trailing)
+        if read is None:
+            return
+        wrong = {name for name, (kind, _block) in candidates.items()
+                 if read.properties.get(name) != kind}
+        for name in self._topmost(wrong, read._subproperty):
+            self._append_marker(name, *candidates[name])
+
+        # And again, in case marking the tops did not reach every member.
+        read = self._kinds_of_rendered(blocks, trailing)
+        if read is None:
+            return
+        for name, (kind, block) in candidates.items():
+            if read.properties.get(name) != kind:
+                self._append_marker(name, kind, block)
+
+    @staticmethod
+    def _topmost(wrong, subproperty_pairs):
+        """``wrong`` without the members that a marked super-property covers."""
+        covered = set()
+        changed = True
+        while changed:
+            changed = False
+            for sub, sup in subproperty_pairs:
+                if sub in wrong and sub not in covered \
+                        and sup in wrong and sup not in covered:
+                    covered.add(sub)
+                    changed = True
+        return wrong - covered
+
+    def _append_marker(self, name, kind, block):
+        """A declaration-only property has an empty block; the marker is then
+        the whole of it, and is what makes the name appear in the document at
+        all."""
+        marker = "%s %s %s" % (name, SUBCLASS, self._KIND_MARKERS[kind])
+        if marker not in block:
+            block.append(marker)
+
+    def _kinds_of_rendered(self, blocks, trailing):
+        """Pass one's verdict on the document as rendered so far, or None.
+
+        None when the text cannot be parsed. That should not happen, and if it
+        does the markers are the least of it — writing something is better than
+        failing here, and the caller carries on without them.
+        """
+        from ._tree import parse_text
+        from .scanner import scan
+
+        body = list(self._ontology_declarations())
+        for _entity, block in blocks:
+            body.extend(block)
+        body.extend(trailing)
+        try:
+            tree, _tokens, _problems = parse_text("\n".join(body) + "\n")
+        except Exception:
+            return None
+        return scan(tree, expand=self._expand_name)
+
+    def _expand_name(self, name):
+        """A written name back to its IRI, using this document's prefixes."""
+        if name.startswith("<") and name.endswith(">"):
+            return name[1:-1]
+        prefix, _, local = name.partition(":") if ":" in name else ("", "", name)
+        namespace = self.prefixes.get(prefix)
+        return None if namespace is None else namespace + local
 
     def _without_redundant_existence(self, blocks, trailing=()):
         """Drop a block that says only ``C ⊑ ⊤`` when something else names C.
