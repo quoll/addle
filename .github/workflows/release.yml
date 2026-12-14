@@ -1,0 +1,84 @@
+name: release
+
+# A pushed tag is the whole trigger. Nothing publishes from a branch, so the
+# thing that reaches PyPI is always a tagged commit and `git show v0.6.5` says
+# exactly what was sent.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install build twine
+
+      # Before anything is built. A tag cut before the version bump merged names
+      # a tree at the old version, and PyPI is append-only — a wrong number
+      # cannot be withdrawn, only superseded. Cheaper to fail here.
+      - name: Tag and version agree
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          VERSION=$(python -c 'import tomllib,pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')
+          echo "tag=$TAG pyproject=$VERSION"
+          [ "$TAG" = "$VERSION" ] || { echo "::error::tag v$TAG does not match pyproject $VERSION"; exit 1; }
+          # __version__ is what `addle --version` prints, and it is a separate
+          # literal — it has drifted from pyproject before precisely because
+          # nothing compared them.
+          DUNDER=$(python -c 'import re,pathlib; print(re.search(r"__version__ = \"([^\"]+)\"", pathlib.Path("src/addle/__init__.py").read_text()).group(1))')
+          [ "$TAG" = "$DUNDER" ] || { echo "::error::tag v$TAG does not match __version__ $DUNDER"; exit 1; }
+
+      - run: python -m build
+      - run: python -m twine check dist/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    # The environment is what a PyPI trusted publisher is scoped to, and what a
+    # required reviewer would attach to if this ever needs one.
+    environment:
+      name: pypi
+      url: https://pypi.org/p/addle
+    permissions:
+      # The OIDC token PyPI exchanges for a short-lived upload token. No API
+      # token exists anywhere — not in repo secrets, not on a laptop.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      # After PyPI, not before: the GitHub release can be deleted and redone,
+      # so it is the recoverable half and belongs on the far side of the one
+      # that is not.
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "addle $GITHUB_REF_NAME" --generate-notes

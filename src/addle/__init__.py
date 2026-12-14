@@ -32,7 +32,7 @@ __all__ = [
     "__version__",
 ]
 
-__version__ = "0.1.0"
+__version__ = "0.6.5"
 
 
 def loads(text, world=None, onto=None, base_iri=None, source=None, warnings=None):
