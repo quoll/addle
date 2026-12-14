@@ -29,6 +29,10 @@ or Pellet, and saving to RDF/XML or N-Triples.
 
 ## Installation
 
+addle's version matches the DLe release it implements, so the first release is
+numbered 0.6.5 rather than 0.1.0 — see [docs/RELEASING.md](docs/RELEASING.md).
+
+
 ```bash
 pip install addle
 ```

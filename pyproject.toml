@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "addle"
-version = "0.1.0"
+version = "0.6.5"
 description = "A DLe (Description Logic, Extended) parser and writer for Owlready2"
 readme = "README.md"
 requires-python = ">=3.9"
